@@ -171,6 +171,7 @@ In the conversation view, press "Show Token Budget" and the panel reads top to b
 
 - In a long session with more calls than the chart is wide in pixels, the mouse can rest on only some of the calls, and pointing at a marker can show the call next to it; every event is still in the list
 - Reading a call over 200K as proof of a 1M window assumes that a window is either 200K or 1M; the code does not look at the model
+- The percentage and the limit line are measured against the model's full context window. When Claude Code compacts automatically is up to its own settings, and the JSONL does not record that threshold, so a compaction can happen well below the limit line. Claude Code's status line may also compute its percentage against something else (such as the auto-compact threshold), so it is normal for the two not to match
 - How long the cache lasts depends on billing: one hour for the main conversation within a subscription's usage, five minutes by default with an API key or over the plan's usage. The 60-minute threshold for away too long was calibrated on one user's data (a subscription)
 
 > **About the screenshots**: they were taken in the app, but the data is synthetic: the projects, the conversations and the token counts are all made up, shaped so that one session shows a compaction, all three causes of a cache break and a context over 200K. It is nobody's real usage. The data comes from [`scripts/readme-fixture.mjs`](scripts/readme-fixture.mjs), and the same data reproduces these screenshots.
