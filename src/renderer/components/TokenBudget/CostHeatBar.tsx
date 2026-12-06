@@ -3,7 +3,7 @@ import type { SessionTokenStats } from '../../../shared/types'
 import { formatTokens } from '../../utils/formatTokens'
 import { useI18n } from '../../i18n/useI18n'
 import { costHeatCellBackground } from './costHeatCell'
-import { binTurnIndexes, heatCellLimit } from './heatBins'
+import { binTurnIndexes, heatCellLimit, MAX_CELLS } from './heatBins'
 import styles from './TokenBudget.module.css'
 
 interface Props {
@@ -13,15 +13,15 @@ interface Props {
 export default function CostHeatBar({ turns }: Props) {
   const { t } = useI18n()
   const barRef = useRef<HTMLDivElement>(null)
-  // 熱力條的寬度（0 = 還沒量到，先照 MAX_CELLS 畫）。寬度由外層決定、不隨格數變，改格數不會再觸發量測
-  const [barWidth, setBarWidth] = useState(0)
-  const maxCells = heatCellLimit(barWidth)
+  // 熱力條放得下的格數上限（還沒量到前先照 MAX_CELLS 畫）。存格數不存寬度：上限沒變時 React 跳過重繪，拖視窗不會每 1px 重繪一次。
+  // 寬度由外層決定、不隨格數變，改格數不會再觸發量測
+  const [maxCells, setMaxCells] = useState(MAX_CELLS)
 
   const { cells, maxOutput } = useMemo(() => {
     const max = turns.reduce((m, turn) => Math.max(m, turn.outputTokens), 0)
     const denom = max || 1
 
-    // 格數上限依熱力條寬度（放得下、不裁切），超過就分箱；每箱取 output 最大的那次呼叫（同值取最前面的）
+    // 格數上限依熱力條寬度（放得下、不裁切），超過就平均分組；每組取 output 最大的那次呼叫（同值取最前面的）
     const bestIndexes = binTurnIndexes(turns.map(turn => turn.outputTokens), maxCells)
 
     return {
@@ -44,7 +44,7 @@ export default function CostHeatBar({ turns }: Props) {
     const bar = barRef.current
     if (!bar) return
     // 不用 clientWidth：它四捨五入，598.5px 會讀成 599、多算一格，最後一格被裁 0.5px；無條件捨去才保證放得下
-    const measure = () => setBarWidth(Math.floor(bar.getBoundingClientRect().width))
+    const measure = () => setMaxCells(heatCellLimit(Math.floor(bar.getBoundingClientRect().width)))
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)

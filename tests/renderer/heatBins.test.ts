@@ -13,6 +13,8 @@ import {
  * 成本熱力條（CostHeatBar）的格數上限與分箱。
  * 每格最小 CELL_MIN_PX、格間距 CELL_GAP_PX，固定放 200 格時熱力條最少要 599px，窄視窗下整列被撐寬、主區域水平捲動；
  * 改成依熱力條實際寬度決定格數上限（heatCellLimit），分箱（binTurnIndexes）的上限改由參數決定。
+ * 分組改成平均分組：組數 g = min(長度, 上限)，第 k 組涵蓋 [floor(k*n/g), floor((k+1)*n/g))，各組大小最多差 1。
+ * 舊算法每組固定 ceil(n/上限) 個，n 稍大於上限時組數幾乎減半（200 次呼叫、上限 199 → 只剩 100 格），放得下的格子沒用到。
  */
 
 /** 可重現的 output 序列（不用 Math.random） */
@@ -90,41 +92,53 @@ describe('binTurnIndexes', () => {
     expect(binTurnIndexes(outputs, 200)).toEqual(Array.from({ length: 200 }, (_, i) => i))
   })
 
-  it('長度 201、上限 200：每箱 2 個共 101 箱，最後一箱只有 1 個', () => {
-    // 偶數位置 5、奇數位置 10：滿的箱都取奇數位置，最後一箱只有 200
+  it('長度 201、上限 200：共 200 組，前 199 組各 1 個、最後一組 2 個', () => {
+    // 偶數位置 5、奇數位置 10：前 199 組 [0..198] 各自只有一個；最後一組 [199, 201) 取 199（10 > 5）
     const outputs = Array.from({ length: 201 }, (_, i) => (i % 2 === 0 ? 5 : 10))
-    const expected = [...Array.from({ length: 100 }, (_, k) => 2 * k + 1), 200]
+    const expected = Array.from({ length: 200 }, (_, i) => i)
     const result = binTurnIndexes(outputs, 200)
-    expect(result).toHaveLength(101)
+    expect(result).toHaveLength(200)
     expect(result).toEqual(expected)
   })
 
-  it('長度 400、上限 200：每箱 2 個共 200 箱，全部同值時每箱取最前面的', () => {
+  it('長度 400、上限 200：每組 2 個共 200 組，全部同值時每組取最前面的', () => {
     const outputs = Array.from({ length: 400 }, () => 7)
     const result = binTurnIndexes(outputs, 200)
     expect(result).toHaveLength(200)
     expect(result).toEqual(Array.from({ length: 200 }, (_, k) => 2 * k))
   })
 
-  it('長度 195、上限 144：每箱 2 個共 98 箱', () => {
+  it('長度 195、上限 144：共 144 組（舊算法只剩 98 組）', () => {
+    // 第 0 組 [0, floor(195/144)) = [0, 1) → 0；最後一組 [floor(143*195/144), 195) = [193, 195) → 193（奇數位置 3 > 1）
     const outputs = Array.from({ length: 195 }, (_, i) => (i % 2 === 0 ? 1 : 3))
-    const expected = [...Array.from({ length: 97 }, (_, k) => 2 * k + 1), 194]
     const result = binTurnIndexes(outputs, 144)
-    expect(result).toHaveLength(98)
-    expect(result).toEqual(expected)
+    expect(result).toHaveLength(144)
+    expect(result[0]).toBe(0)
+    expect(result[143]).toBe(193)
   })
 
-  it('同一箱裡最大值重複時取最前面的', () => {
+  it('長度 200、上限 199：共 199 組（舊算法每組 2 個只剩 100 組）', () => {
+    expect(binTurnIndexes(outputsOf(200), 199)).toHaveLength(199)
+  })
+
+  it.each([
+    [598, 199],
+    [599, 200],
+  ])('熱力條寬 %ipx、200 次呼叫時放 %i 組', (width, expected) => {
+    expect(binTurnIndexes(outputsOf(200), heatCellLimit(width))).toHaveLength(expected)
+  })
+
+  it('同一組裡最大值重複時取最前面的', () => {
     expect(binTurnIndexes([5, 5, 5, 5], 2)).toEqual([0, 2])
     expect(binTurnIndexes([1, 7, 7, 3, 7], 1)).toEqual([1])
     expect(binTurnIndexes([2, 9, 4, 9, 9, 1], 2)).toEqual([1, 3])
   })
 
-  it('最後一箱不滿時照樣取該箱最大的', () => {
-    // binSize = ceil(5 / 2) = 3：[0..2]、[3..4]
-    expect(binTurnIndexes([1, 2, 3, 4, 9], 2)).toEqual([2, 4])
-    // binSize = ceil(7 / 3) = 3：[0..2]、[3..5]、[6]
-    expect(binTurnIndexes([0, 0, 1, 8, 2, 8, 3], 3)).toEqual([2, 3, 6])
+  it('平均分組：各組大小最多差 1，照樣取各組最大的', () => {
+    // n = 5、g = 2：[0, 2)、[2, 5)
+    expect(binTurnIndexes([1, 2, 3, 4, 9], 2)).toEqual([1, 4])
+    // n = 7、g = 3：[0, 2)、[2, 4)、[4, 7)
+    expect(binTurnIndexes([0, 0, 1, 8, 2, 8, 3], 3)).toEqual([0, 3, 5])
   })
 
   it.each([
@@ -139,7 +153,7 @@ describe('binTurnIndexes', () => {
     expect(binTurnIndexes(outputs, maxCells)).toEqual([1])
   })
 
-  it('不變式：長度 1..1000 × 上限 {1, 50, 144, 200}，箱數不超過上限，每個索引是該箱 output 最大且最前面的', () => {
+  it('不變式：長度 1..1000 × 上限 {1, 50, 144, 200}，組數 = min(長度, 上限)，各組大小最多差 1，每個索引是該組 output 最大且最前面的', () => {
     // 約兩百萬次比較，逐一呼叫 expect 會超過 timeout：迴圈裡用 if 收集違反項目，最後只斷言一次（收滿 20 筆就停）
     const MAX_VIOLATIONS = 20
     const violations: string[] = []
@@ -151,27 +165,36 @@ describe('binTurnIndexes', () => {
       for (let length = 1; length <= 1000 && violations.length < MAX_VIOLATIONS; length++) {
         const outputs = outputsOf(length)
         const result = binTurnIndexes(outputs, maxCells)
-        const binSize = length > maxCells ? Math.ceil(length / maxCells) : 1
+        const groups = Math.min(length, maxCells)
         const label = `長度 ${length}、上限 ${maxCells}`
 
-        if (!(result.length <= maxCells)) report(`${label}：箱數 ${result.length} 超過上限`)
-        const expectedBins = Math.ceil(length / binSize)
-        if (result.length !== expectedBins) report(`${label}：箱數 ${result.length}，應為 ${expectedBins}`)
+        if (result.length !== groups) report(`${label}：組數 ${result.length}，應為 ${groups}`)
+
+        // 第 k 組涵蓋 [floor(k*n/g), floor((k+1)*n/g))
+        const rangeOf = (k: number) => [Math.floor((k * length) / groups), Math.floor(((k + 1) * length) / groups)]
+
+        let minSize = Number.POSITIVE_INFINITY
+        let maxSize = 0
+        for (let k = 0; k < groups; k++) {
+          const [start, end] = rangeOf(k)
+          minSize = Math.min(minSize, end - start)
+          maxSize = Math.max(maxSize, end - start)
+        }
+        if (maxSize - minSize > 1) report(`${label}：各組大小從 ${minSize} 到 ${maxSize}，差超過 1`)
 
         for (let k = 0; k < result.length && violations.length < MAX_VIOLATIONS; k++) {
           const index = result[k]
-          const start = k * binSize
-          const end = Math.min(start + binSize, length)
+          const [start, end] = rangeOf(k)
           if (!(index >= start && index < end)) {
-            report(`${label} 第 ${k} 箱：索引 ${index} 不在 [${start}, ${end}) 裡`)
+            report(`${label} 第 ${k} 組：索引 ${index} 不在 [${start}, ${end}) 裡`)
           }
           for (let j = start; j < end; j++) {
             if (j < index) {
               if (!(outputs[j] < outputs[index])) {
-                report(`${label} 第 ${k} 箱：位置 ${j} 不小於選中的 ${index}，應取最前面的`)
+                report(`${label} 第 ${k} 組：位置 ${j} 不小於選中的 ${index}，應取最前面的`)
               }
             } else if (!(outputs[j] <= outputs[index])) {
-              report(`${label} 第 ${k} 箱：位置 ${j} 比選中的 ${index} 大`)
+              report(`${label} 第 ${k} 組：位置 ${j} 比選中的 ${index} 大`)
             }
           }
         }
@@ -182,14 +205,14 @@ describe('binTurnIndexes', () => {
   })
 
   it.each([
-    [200, 200],
-    [201, 101],
-    [399, 200],
-    [400, 200],
-    [401, 134],
-    [600, 200],
-  ])('跟改前行為一樣：上限 200、長度 %i 時回 %i 箱', (length, expected) => {
-    expect(binTurnIndexes(outputsOf(length), 200)).toHaveLength(expected)
+    [200],
+    [201],
+    [399],
+    [400],
+    [401],
+    [600],
+  ])('上限 200 時長度 ≥ 200 一律 200 組：長度 %i', length => {
+    expect(binTurnIndexes(outputsOf(length), 200)).toHaveLength(200)
   })
 })
 
