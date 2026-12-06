@@ -92,8 +92,16 @@
   .grid {
     grid-template-columns: 1fr;
   }
+
+  /* min-width: 0：grid 子項預設 min-width: auto，單欄（1fr）時卡片裡不換行的長文字會把整欄撐寬、主區域水平捲動。
+     只在單欄時需要；801px 以上的雙欄維持改前行為（卡片的 min-content 會撐寬自己那一欄），
+     否則「專案健康度」在黑板主題 801px 會溢出卡片（實測 9px／特大 25px） */
+  .card {
+    min-width: 0;
+  }
 }
 
+/* 不設 min-width：雙欄時卡片的 min-content 要能撐寬自己那一欄；單欄的 min-width: 0 在上面的 @media 裡 */
 .card {
   background: var(--color-bg-sidebar);
   border: 1px solid var(--color-border);

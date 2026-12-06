@@ -9,12 +9,18 @@
   flex-shrink: 0;
 }
 
+/* Token Budget 的 .panel 是 display: contents：切換按鈕、面板內容、右側按鈕列都是這一層的 flex 子項。
+   放不下時換列：按鈕列靠 margin-left: auto 靠右，面板內容 order: 1、寬 100%，一定在最後一列。
+   改前 .panel 有 margin-bottom: md、面板內容有 margin-top: md，攤平後不再作用：
+   列間距 md 取代面板內容的 margin-top，padding-bottom 多加的 md 取代 .panel 的 margin-bottom */
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: flex-start;
-  padding-bottom: var(--space-sm);
-  gap: var(--space-sm);
+  padding-bottom: calc(var(--space-sm) + var(--space-md));
+  row-gap: var(--space-md);
+  column-gap: var(--space-sm);
 }
 
 /* 字用主要文字色、accent 只留在框（accent 當字色或實心底配白字在時間線只有 3.3–3.6:1） */
@@ -62,11 +68,13 @@
 
 /* ── Toolbar actions row ── */
 
+/* margin-left: auto：跟切換按鈕同一列時靠右，放不下換到下一列時也靠右 */
 .toolbarActions {
   display: flex;
   gap: var(--space-sm);
   align-items: center;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .filesToggle {
