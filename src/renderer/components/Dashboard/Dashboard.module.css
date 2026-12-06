@@ -94,11 +94,13 @@
   }
 }
 
+/* min-width: 0：grid 子項預設 min-width: auto，800px 單欄（1fr）時卡片裡不換行的長文字會把整欄撐寬、主區域水平捲動 */
 .card {
   background: var(--color-bg-sidebar);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   padding: var(--space-lg);
+  min-width: 0;
 }
 
 .cardWide {

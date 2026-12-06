@@ -1,7 +1,10 @@
 /* ── TokenBudgetPanel ── */
 
+/* 面板本身不排版：切換按鈕與面板內容直接當 ChatView 工具列（.toolbar）的 flex 子項，
+   面板內容才能換到按鈕下方獨佔一列、寬度等於整個工具列。
+   改前這裡的 margin-bottom 與 .panelContent 的 margin-top 改由 .toolbar 的 padding-bottom 與 row-gap 給 */
 .panel {
-  margin-bottom: var(--space-md);
+  display: contents;
 }
 
 /* 字用主要文字色、accent 只留在框（accent 當字色或實心底配 bg 色的字在時間線只有 3.6:1） */
@@ -22,8 +25,12 @@
   color: var(--color-text);
 }
 
+/* 排在工具列的按鈕列後面（order）、獨佔一整列；.toolbar 的 flex 子項 min-width 預設 auto，會被裡面的內容撐寬，所以設 0 */
 .panelContent {
-  margin-top: var(--space-md);
+  order: 1;
+  flex: 0 0 100%;
+  min-width: 0;
+  box-sizing: border-box;
   padding: var(--space-lg);
   background: var(--color-bg-sidebar);
   border: 1px solid var(--color-border);
@@ -329,10 +336,9 @@
 
 /* ── CostHeatBar ── */
 
-/* 每格至少 2px、間距 1px，滿 200 格要 599px；放進較窄的欄（例如跟圓餅並排），
-   放不下的格子會被 overflow: hidden 靜默裁掉，所以熱力條自己佔一整列。
-   代價是這個最小寬度會把面板撐開：格數多的 session 在視窗 1200px 以下會讓主區域水平捲動。要不捲動得依寬度減少格數；
-   別為了不捲動加 min-width: 0，那會變回裁切 */
+/* 每格最小 2px、間距 1px（滿 200 格要 599px）。格數依熱力條實際寬度由 heatBins.ts 的 heatCellLimit 決定，
+   所以格子都放得下、不會被 overflow: hidden 裁掉，也不會把面板撐寬。
+   .heatCell 的 min-width 要跟 heatBins.ts 的 CELL_MIN_PX 一致，.heatBar 的 gap 要跟 CELL_GAP_PX 一致 */
 .heatBar {
   display: flex;
   gap: 1px;
