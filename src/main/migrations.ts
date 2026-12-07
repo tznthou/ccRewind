@@ -657,4 +657,18 @@ export const migrations: Migration[] = [
       }
     },
   },
+  {
+    version: 29,
+    description: 'replace idx_messages_uuid(uuid) with idx_messages_uuid(uuid, session_id) so the cross-session dedup lookup is answered from the index alone',
+    up: (db) => {
+      // 跨 session 去重（getExistingUuids）要 uuid 與 session_id 兩欄，單欄索引每找到一個 uuid 都要回頭讀 messages 的那一列。
+      // 是換掉不是另加：多一個索引，每寫一則訊息就多維護一份，2026-12-07 在本機副本量到補索引整體反而變慢。
+      // 名稱不變：讀 uuid 的查詢只有去重這一條（v29 時 grep 過），uuid 仍是第一欄，照名稱或欄位找它的都不受影響。
+      // 不清 file_mtime：只換索引，資料一列都沒動，不需要重新索引。
+      db.exec(`
+        DROP INDEX IF EXISTS idx_messages_uuid;
+        CREATE INDEX idx_messages_uuid ON messages(uuid, session_id);
+      `)
+    },
+  },
 ]
