@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { Database } from '../src/main/database'
+import { Database, existingUuidsSql } from '../src/main/database'
 import type { IndexSessionParams, MessageInput } from '../src/main/database'
 import { BACKFILL_HAS_REMOTE_CONTROL_SQL } from '../src/main/migrations'
 import { SUMMARY_VERSION } from '../src/main/summarizer'
@@ -2947,6 +2947,90 @@ describe('migration v28: remove request-replay records (Claude Code 2.1.300) tha
     expect(db.getSchemaVersion()).toBeGreaterThanOrEqual(28)
     expect(db.rawAll('SELECT id, message_count, file_mtime, tools_used FROM sessions')).toEqual(before)
     expect(typesOf('v28-clean')).toEqual(['user', 'future-reasoning-trace'])
+  })
+})
+
+describe('migration v29: uuid index also carries session_id, so the cross-session dedup lookup never reads the table', () => {
+  const indexColumns = (name: string): string[] =>
+    db.rawAll<{ name: string }>(`SELECT name FROM pragma_index_info('${name}') ORDER BY seqno`).map(r => r.name)
+
+  /** messages 上第一欄是 uuid 的索引，名稱與欄位 */
+  const uuidLeadingIndexes = (): Array<{ name: string; columns: string[] }> =>
+    db.rawAll<{ name: string }>("SELECT name FROM pragma_index_list('messages') ORDER BY name")
+      .map(r => ({ name: r.name, columns: indexColumns(r.name) }))
+      .filter(i => i.columns[0] === 'uuid')
+
+  function seedTwoSessions(): void {
+    db.indexSession({
+      sessionId: 'v29-old', projectId: 'p29', projectDisplayName: 'Project 29',
+      title: 'v29 old', messageCount: 2, filePath: '/tmp/v29-old.jsonl', fileSize: 1,
+      fileMtime: '2026-12-01T00:00:00.000Z', startedAt: null, endedAt: null,
+      messages: [
+        msg({ type: 'user', role: 'user', uuid: 'u-shared', contentText: 'first', sequence: 0 }),
+        msg({ type: 'assistant', role: 'assistant', uuid: 'u-old-only', contentText: 'second', sequence: 1 }),
+      ],
+    })
+    db.indexSession({
+      sessionId: 'v29-new', projectId: 'p29', projectDisplayName: 'Project 29',
+      title: 'v29 new', messageCount: 2, filePath: '/tmp/v29-new.jsonl', fileSize: 1,
+      fileMtime: '2026-12-02T00:00:00.000Z', startedAt: null, endedAt: null,
+      messages: [
+        msg({ type: 'user', role: 'user', uuid: 'u-shared', contentText: 'first', sequence: 0 }),
+        msg({ type: 'assistant', role: 'assistant', uuid: 'u-new-only', contentText: 'third', sequence: 1 }),
+      ],
+    })
+  }
+
+  /** 把 DB 放回 v28 的樣子（v10 建的單欄 uuid 索引）再重開，讓 v29 真的跑一次 */
+  function downgradeToV28AndReopen(): void {
+    db.rawExec('DROP INDEX idx_messages_uuid')
+    db.rawExec('CREATE INDEX idx_messages_uuid ON messages(uuid)')
+    db.rawExec('DELETE FROM schema_version WHERE version >= 29')
+    db.close()
+    db = new Database(path.join(tmpDir, 'test.db'))
+  }
+
+  it('schema version is at least 29', () => {
+    expect(db.getSchemaVersion()).toBeGreaterThanOrEqual(29)
+  })
+
+  it('a new database has exactly one uuid index, on (uuid, session_id)', () => {
+    expect(uuidLeadingIndexes()).toEqual([{ name: 'idx_messages_uuid', columns: ['uuid', 'session_id'] }])
+  })
+
+  it('upgrading from v28 replaces the single-column index instead of adding a second one', () => {
+    downgradeToV28AndReopen()
+    expect(db.getSchemaVersion()).toBeGreaterThanOrEqual(29)
+    expect(uuidLeadingIndexes()).toEqual([{ name: 'idx_messages_uuid', columns: ['uuid', 'session_id'] }])
+  })
+
+  it('upgrading keeps every message and does not force a reindex', () => {
+    seedTwoSessions()
+    const before = db.rawAll('SELECT id, session_id, uuid, sequence FROM messages ORDER BY id')
+    const mtimes = db.rawAll('SELECT id, file_mtime FROM sessions ORDER BY id')
+    downgradeToV28AndReopen()
+    expect(db.rawAll('SELECT id, session_id, uuid, sequence FROM messages ORDER BY id')).toEqual(before)
+    expect(db.rawAll('SELECT id, file_mtime FROM sessions ORDER BY id')).toEqual(mtimes)
+  })
+
+  it('the dedup lookup is answered from the index alone', () => {
+    const plan = db.rawAll<{ detail: string }>(`EXPLAIN QUERY PLAN ${existingUuidsSql(3)}`, 'x', 'a', 'b', 'c')
+      .map(r => r.detail)
+    expect(plan).toEqual(['SEARCH messages USING COVERING INDEX idx_messages_uuid (uuid=?)'])
+  })
+
+  it('getExistingUuids finds uuids stored by other sessions and ignores the excluded one', () => {
+    seedTwoSessions()
+    downgradeToV28AndReopen()
+    const uuids = ['u-shared', 'u-old-only', 'u-new-only', 'u-nowhere']
+    expect([...db.getExistingUuids(uuids, 'v29-new')].sort()).toEqual(['u-old-only', 'u-shared'])
+    expect([...db.getExistingUuids(uuids, 'v29-old')].sort()).toEqual(['u-new-only', 'u-shared'])
+  })
+
+  it('getExistingUuids still finds matches past the first 500-uuid chunk', () => {
+    seedTwoSessions()
+    const uuids = [...Array.from({ length: 600 }, (_, i) => `u-filler-${i}`), 'u-old-only']
+    expect([...db.getExistingUuids(uuids, 'v29-new')]).toEqual(['u-old-only'])
   })
 })
 

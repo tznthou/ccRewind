@@ -225,6 +225,15 @@ function sameTimeWeekBefore(now: Date): string {
   ).toISOString()
 }
 
+/**
+ * 跨 session 去重的查詢：count 個 uuid 裡，哪些已經存在別的 session。參數依序是要排除的 session id、count 個 uuid。
+ * 只讀 uuid 與 session_id，兩欄都在 idx_messages_uuid 裡（v29），整個查詢不必回頭讀 messages 表。
+ * 匯出給測試檢查查詢計畫用。
+ */
+export function existingUuidsSql(count: number): string {
+  return `SELECT uuid FROM messages WHERE session_id != ? AND uuid IN (${Array(count).fill('?').join(',')})`
+}
+
 export class Database {
   private db: BetterSqlite3.Database
 
@@ -824,10 +833,8 @@ export class Database {
     const result = new Set<string>()
     for (let i = 0; i < uuids.length; i += 500) {
       const chunk = uuids.slice(i, i + 500)
-      const placeholders = chunk.map(() => '?').join(',')
-      const rows = this.db.prepare(
-        `SELECT uuid FROM messages WHERE session_id != ? AND uuid IN (${placeholders})`,
-      ).all(excludeSessionId, ...chunk) as Array<{ uuid: string }>
+      const rows = this.db.prepare(existingUuidsSql(chunk.length))
+        .all(excludeSessionId, ...chunk) as Array<{ uuid: string }>
       for (const r of rows) result.add(r.uuid)
     }
     return result
