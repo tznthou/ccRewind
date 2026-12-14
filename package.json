@@ -19,7 +19,7 @@
   },
   "packageManager": "pnpm@11.28.11",
   "dependencies": {
-    "@tanstack/react-virtual": "^3.14.26",
+    "@tanstack/react-virtual": "^3.14.34",
     "better-sqlite3": "13.0.3",
     "highlight.js": "^11.12.0",
     "react-markdown": "^10.1.0",
@@ -45,7 +45,7 @@
     "react-dom": "^19.3.1",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.72.1",
-    "vite": "^6.4.5",
+    "vite": "^6.4.6",
     "vitest": "^4.1.12"
   }
 }
