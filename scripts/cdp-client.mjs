@@ -108,7 +108,7 @@ export async function openPageSocket({
 } = {}) {
   // package.json 的 engines 開到 >=20，但 global WebSocket 要 Node 22 才預設可用
   // （Node 20 需要 --experimental-websocket）。裸的 ReferenceError 看不出這件事，
-  // 所以在這裡先講清楚。專案的 .node-version 是 22.23.2，正常情況不會走到這裡。
+  // 所以在這裡先講清楚。專案的 .node-version 是 Node 22，正常情況不會走到這裡。
   if (typeof WebSocket === 'undefined') {
     throw new Error(`這支工具需要內建的 global WebSocket（Node 22+），目前是 ${process.version}。請改用 .node-version 指定的版本。`)
   }
