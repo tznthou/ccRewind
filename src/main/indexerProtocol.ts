@@ -39,14 +39,16 @@ export interface SerializedError {
 
 export type WorkerReply =
   | { id: number; type: 'progress'; progress: IndexerProgress }
-  /** applyExclusion 的刪除與規則已經 commit，還在 VACUUM。結束 app 時據此知道這個指令不必補做 */
-  | { id: number; type: 'committed' }
+  /** applyExclusion 的刪除與規則已經 commit，接著才 VACUUM。之後 worker 死掉或 app 結束，這個指令仍算成功 */
+  | { id: number; type: 'committed'; rule: ExclusionRule }
   | { id: number; type: 'result'; value: unknown }
   | { id: number; type: 'error'; error: SerializedError }
 
 /** new Worker 的 workerData */
 export interface IndexerWorkerData {
   dbPath: string
+  /** VACUUM 子程序的進入點 */
+  vacuumPath: string
 }
 
 export function serializeError(err: unknown): SerializedError {

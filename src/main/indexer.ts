@@ -412,7 +412,8 @@ function writeSession(
 async function restoreMetadataParent(
   db: Database,
   session: SessionToIndex,
-  summaryVersion: number | null,
+  parseFailed: boolean,
+  replayedUuids: string[],
 ): Promise<'present' | 'excluded' | 'restored'> {
   let firstTimestamp: string | null | undefined
   for (;;) {
@@ -423,6 +424,13 @@ async function restoreMetadataParent(
         if (firstTimestamp === undefined) return 'needs-timestamp'
         if (matchesAnyRule(rules, session.projectId, firstTimestamp)) return 'excluded'
       }
+      // summary_version 留 null，summaryStale 下一輪就會把它重新排回佇列。兩種要留：
+      // - 讀失敗的：權限閃斷、掛載點掉線都會自己恢復，標成當前版本等於凍結它，mtime 不變就再也不會重試。
+      // - 純 replay、但內容的 owner 在 phase 3 去重之後被刪掉的：那些 uuid 空出來了，下一輪能收回自己名下。
+      //   刪除當時這一列還不存在，requeueMetadataOnlyParents 碰不到它。
+      // 其他純 replay 沒有自己的訊息可讀，每輪重試只是白跑一趟。
+      const owned = replayedUuids.length > 0 ? db.getExistingUuids(replayedUuids, session.sessionId) : new Set<string>()
+      const retry = parseFailed || replayedUuids.some(uuid => !owned.has(uuid))
       db.indexSession({
         sessionId: session.sessionId,
         projectId: session.projectId,
@@ -434,7 +442,7 @@ async function restoreMetadataParent(
         fileMtime: session.fileMtime,
         startedAt: null,
         endedAt: null,
-        summaryVersion,
+        summaryVersion: retry ? null : SUMMARY_VERSION,
         messages: [],
       })
       return 'restored'
@@ -564,6 +572,8 @@ export async function runIndexer(
 
   // 內容已完整存在於別的 session、因而整個被去重掉的 session 數。
   let replayOnlySessionCount = 0
+  // 它們的 uuid：phase 4 補 parent 時要再確認內容還在別的 session 名下（restoreMetadataParent）
+  const replayedUuids = new Map<string, string[]>()
   // 主檔讀不到、因此沒進 sessions 表的 session。subagent 階段補 parent row 時要靠它
   // 分辨「這次讀失敗」與「本來就沒有自己的訊息」，兩者該不該重試完全相反。
   const parseFailedSessions = new Set<string>()
@@ -601,6 +611,7 @@ export async function runIndexer(
     const outcome = writeSession(db, s, parsed, markedLines, existingMtimes.has(s.sessionId))
     if (outcome === 'replay-only') {
       replayOnlySessionCount++
+      replayedUuids.set(s.sessionId, markedLines.map(m => m.uuid!))
     } else if (outcome === 'excluded') {
       excludedSessionIds.add(s.sessionId)
       console.warn(`[indexer] session ${logSafe(s.sessionId)} was excluded while this run was in progress; not writing it back`)
@@ -663,13 +674,11 @@ export async function runIndexer(
           console.warn(`[indexer] session ${logSafe(session.sessionId)} was deleted while this run was in progress; not restoring it (its ${subagents.length} subagent(s) stay out too)`)
           continue
         }
-        // 讀失敗的留 null 讓 summaryStale 下一輪把它重新排回佇列：權限閃斷、掛載點
-        // 掉線都會自己恢復，標成當前版本等於凍結它，mtime 不變就再也不會重試。
-        // 純 replay 反過來——它沒有自己的訊息可讀，每輪重試只是白跑一趟。
         const outcome = await restoreMetadataParent(
           db,
           { ...session, projectId: project.projectId, projectDisplayName: project.displayName },
-          parseFailedSessions.has(session.sessionId) ? null : SUMMARY_VERSION,
+          parseFailedSessions.has(session.sessionId),
+          replayedUuids.get(session.sessionId) ?? [],
         )
         if (outcome === 'excluded') {
           console.warn(`[indexer] session ${logSafe(session.sessionId)} matches an exclusion rule; not restoring it as a metadata-only parent (its ${subagents.length} subagent(s) stay out too)`)

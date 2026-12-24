@@ -45,6 +45,7 @@ vi.mock('../src/main/task-parser', async (importOriginal) => {
 
 import { Database } from '../src/main/database'
 import { runIndexer } from '../src/main/indexer'
+import { SUMMARY_VERSION } from '../src/main/summarizer'
 import type { ExclusionRuleInput } from '../src/shared/types'
 import { useTimeZone } from './fixtures/timeZone'
 
@@ -199,6 +200,56 @@ describe('runIndexer phase 4 — a parent deleted midway', () => {
     await run()
     expect(fired).toBe(true)
     expect(sessionIds()).toEqual(['owner'])
+  })
+
+  it('does not restore a session first written in this round and deleted before its subagents were read', async () => {
+    useTimeZone('UTC')
+    await writeSession('-proj', 'owner', [entry('shared', '2024-05-01T10:00:00.000Z')], '2024-05-02T00:00:00.000Z')
+    await writeSession('-proj', 'resumed', [
+      entry('shared', '2024-05-01T10:00:00.000Z'), entry('own', '2024-06-01T10:00:00.000Z'),
+    ])
+    await writeSubagent('-proj', 'resumed', 'agent-1')
+    let fired = false
+    hooks.afterSubagentScan = (sessionId) => {
+      if (fired || sessionId !== 'resumed') return
+      fired = true
+      expect(sessionIds()).toEqual(['owner', 'resumed'])
+      db.applyExclusion({ projectId: null, dateFrom: '2024-06-01', dateTo: '2024-06-30' })
+    }
+    await run()
+    expect(fired).toBe(true)
+    expect(sessionIds()).toEqual(['owner'])
+  })
+
+  it('a replay whose owner is deleted before its parent row is stored gets its content in the next round', async () => {
+    await writeSession('-proj-owner', 'owner', [entry('shared', '2024-05-01T10:00:00.000Z')], '2024-05-02T00:00:00.000Z')
+    await writeSession('-proj-replay', 'replay', [entry('shared', '2024-05-01T10:00:00.000Z')])
+    await writeSubagent('-proj-replay', 'replay', 'agent-1')
+    let fired = false
+    hooks.afterSubagentScan = (sessionId) => {
+      if (fired || sessionId !== 'replay') return
+      fired = true
+      db.applyExclusion(byProject('-proj-owner'))
+    }
+    await run()
+    expect(fired).toBe(true)
+    expect(sessionIds()).toEqual(['replay', 'replay/agent-1'])
+    await run()
+    expect(db.getMessages('replay').map(m => m.contentText)).toEqual(['shared'])
+    expect(sessionIds()).toEqual(['replay', 'replay/agent-1'])
+  })
+
+  it('a replay whose owner is still there is stored as finished and not read again every round', async () => {
+    await writeSession('-proj-owner', 'owner', [entry('shared', '2024-05-01T10:00:00.000Z')], '2024-05-02T00:00:00.000Z')
+    await writeSession('-proj-replay', 'replay', [entry('shared', '2024-05-01T10:00:00.000Z')])
+    await writeSubagent('-proj-replay', 'replay', 'agent-1')
+    await run()
+    expect(db.rawAll('SELECT message_count, summary_version FROM sessions WHERE id = ?', 'replay'))
+      .toEqual([{ message_count: 0, summary_version: SUMMARY_VERSION }])
+    const parsed: string[] = []
+    hooks.afterParse = (sessionId) => { parsed.push(sessionId) }
+    await run()
+    expect(parsed).toEqual([])
   })
 
   it('a rule added right before a metadata-only parent is stored still keeps it out', async () => {

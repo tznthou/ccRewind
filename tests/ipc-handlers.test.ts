@@ -442,6 +442,29 @@ describe('IPC Handlers', () => {
     })
   })
 
+  // writer 自己決定何時完成、回什麼，跟 db 無關：handler 不等它、或自己另外算一份，都會被抓到
+  describe.each([
+    ['storage:compact', 'compactDatabase', { bytesBefore: 3, bytesAfter: 1, releasedBytes: 2 }],
+    ['indexer:reindex', 'triggerIndexer', undefined],
+  ] as const)('%s waits for the writer', (channel, method, value) => {
+    it('and forwards its result', async () => {
+      const { promise, resolve } = Promise.withResolvers<never>()
+      vi.mocked(writer[method]).mockReturnValueOnce(promise)
+      let settled = false
+      const call = Promise.resolve(getHandler(channel)(event)).finally(() => { settled = true })
+      await new Promise((done) => setTimeout(done, 5))
+      expect(writer[method]).toHaveBeenCalledTimes(1)
+      expect(settled).toBe(false)
+      resolve(value as never)
+      await expect(call).resolves.toEqual(value)
+    })
+
+    it('and forwards its error', async () => {
+      vi.mocked(writer[method]).mockRejectedValueOnce(new Error('from the writer'))
+      await expect(getHandler(channel)(event)).rejects.toThrow('from the writer')
+    })
+  })
+
   describe('storage:compact', () => {
     it('executes VACUUM and returns byte deltas', async () => {
       const handler = getHandler('storage:compact')

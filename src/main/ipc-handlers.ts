@@ -225,7 +225,7 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
 
   ipcMain.handle('storage:db-stats', () => db.getDatabaseMaintenanceStats())
 
-  // 在 worker 裡跑：等正在跑的索引結束才開始，1GB 資料上 VACUUM 可能 10-30 秒。期間讀取照常，其他寫入要排隊。
+  // 在子程序裡跑：等正在跑的索引結束才開始，1GB 資料上 VACUUM 可能 10-30 秒。期間讀取照常，其他寫入與索引要排隊。
   // 呼叫端負責 UX（loading 狀態 / 禁止其他操作）。
   ipcMain.handle('storage:compact', () => writer.compactDatabase())
 

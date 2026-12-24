@@ -5,8 +5,8 @@ import os from 'os'
 import { Database } from './database'
 import { registerIpcHandlers, sendIndexerStatus } from './ipc-handlers'
 import { IndexerClient } from './indexerClient'
-import { replayPendingWrites } from './databasePendingWrites'
 import indexerWorkerPath from './indexerWorker?modulePath'
+import databaseVacuumPath from './databaseVacuum?modulePath'
 import { createMainWindow, type ReindexTrigger } from './mainWindow'
 
 const DB_PATH = path.join(os.homedir(), '.ccrewind', 'index.db')
@@ -29,12 +29,10 @@ app.whenReady().then(() => {
     })
   }
 
-  // 初始化 Database + IPC。主程序的寫入到 blockWrites 為止（建立、migration、補做上次結束時留下的寫入），
-  // 之後只讀，寫入都歸索引 worker
+  // 初始化 Database + IPC。主程序的寫入到 blockWrites 為止（建立、migration），之後只讀，寫入都歸索引 worker
   db = new Database(DB_PATH)
-  replayPendingWrites(db, DB_PATH)
   db.blockWrites()
-  const client = new IndexerClient({ workerPath: indexerWorkerPath, dbPath: DB_PATH })
+  const client = new IndexerClient({ workerPath: indexerWorkerPath, vacuumPath: databaseVacuumPath, dbPath: DB_PATH })
   writer = client
   registerIpcHandlers(db, client)
 
@@ -66,23 +64,11 @@ app.on('will-quit', (event) => {
   event.preventDefault()
   if (quitting) return
   quitting = true
-  // 下面可能強制結束，先把 renderer 的 localStorage（主題等設定）寫進磁碟
-  session.defaultSession.flushStorageData()
-  writer.stop().then(({ clean }) => {
-    if (!clean) return forceExit()
+  writer.stop().catch((err) => {
+    console.error('Failed to stop the indexer worker:', err)
+  }).finally(() => {
     db?.close()
     db = null
     app.exit(0)
-  }).catch((err) => {
-    console.error('Failed to stop the indexer worker:', err)
-    forceExit()
   })
 })
-
-/**
- * worker 還卡在 VACUUM 這種原生呼叫裡時用。app.exit() 會等每條 worker 執行緒結束（2026-12-24 在 Electron 44 實測），
- * 等於等完整個 VACUUM；SIGKILL 不等。DB 不會壞：沒 commit 的 transaction 下次開啟時由 SQLite 復原。
- */
-function forceExit(): void {
-  process.kill(process.pid, 'SIGKILL')
-}

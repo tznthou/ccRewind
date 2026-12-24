@@ -1,19 +1,19 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdtemp, rm, mkdir, writeFile, utimes } from 'node:fs/promises'
 import { Database } from '../src/main/database'
-import { replayPendingWrites } from '../src/main/databasePendingWrites'
 import { IndexerClient, type IndexerClientOptions } from '../src/main/indexerClient'
 import { runIndexer } from '../src/main/indexer'
 import type { ExclusionRuleInput, IndexerProgress, IndexerStatus } from '../src/shared/types'
-import { buildIndexerWorker, wrapIndexerWorker } from './fixtures/indexerWorker'
+import { buildIndexerFiles, holdVacuum, wrapIndexerWorker, type BuiltFiles } from './fixtures/indexerWorker'
 
-// 這裡開的都是真的 worker 執行緒與真的 DB 檔，沒有 mock
+// 這裡開的都是真的 worker 執行緒、真的 VACUUM 子程序與真的 DB 檔，沒有 mock
 
 let buildDir: string
-let workerPath: string
+let built: BuiltFiles
 let tmpDir: string
 let baseDir: string
 let tasksDir: string
@@ -24,7 +24,7 @@ const clients: IndexerClient[] = []
 
 beforeAll(async () => {
   buildDir = await mkdtemp(path.join(os.tmpdir(), 'ccrewind-worker-build-'))
-  workerPath = await buildIndexerWorker(buildDir)
+  built = await buildIndexerFiles(buildDir)
 })
 afterAll(() => rm(buildDir, { recursive: true, force: true }))
 
@@ -44,7 +44,7 @@ afterEach(async () => {
 })
 
 function createClient(overrides: Partial<IndexerClientOptions> = {}): IndexerClient {
-  const client = new IndexerClient({ workerPath, dbPath, baseDir, tasksBaseDir: tasksDir, ...overrides })
+  const client = new IndexerClient({ ...built, dbPath, baseDir, tasksBaseDir: tasksDir, ...overrides })
   clients.push(client)
   return client
 }
@@ -108,6 +108,16 @@ function dump(database: Database): Record<string, unknown> {
 }
 
 const integrity = (database: Database): unknown => database.rawAll('PRAGMA integrity_check')
+
+/** zombie 算死了：開它的 worker 比它先走時沒人回收，會在程序表留到主程序結束，但鎖與檔案都已經放開 */
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return process.platform === 'win32' || !execFileSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf-8' }).startsWith('Z')
+  } catch {
+    return false
+  }
+}
 
 /** 用另一條連線試搶寫入鎖，搶不到立刻放棄 */
 function writeLockIsFree(): boolean {
@@ -174,6 +184,41 @@ describe('indexing through the worker', () => {
     expect(next).toHaveBeenCalled()
   })
 
+  it('a failed round ends with one final status carrying the last successful time; the next success updates it', async () => {
+    await writeManySessions('-proj', 20)
+    // 每個 worker 都在 marker 存在時死在途中
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `
+      const post = parentPort.postMessage.bind(parentPort)
+      parentPort.postMessage = (m) => {
+        post(m)
+        if (fs.existsSync(marker) && m.type === 'progress' && m.progress.current === 5) setImmediate(() => { throw new Error('boom') })
+      }`)
+    const client = createClient({ workerPath: wrapped.workerPath })
+    const round = async (): Promise<IndexerStatus[]> => {
+      const statuses: IndexerStatus[] = []
+      await client.triggerIndexer(s => statuses.push(s)).catch((err: Error) => expect(err.message).toBe('boom'))
+      return statuses
+    }
+
+    await writeFile(wrapped.marker, '')
+    const failedFirst = await round()
+    expect(failedFirst.filter(s => s.phase === 'done')).toEqual([expect.objectContaining({ lastIndexedAt: null })])
+    expect(failedFirst.at(-1)!.phase).toBe('done')
+
+    await rm(wrapped.marker)
+    const succeeded = await round()
+    const time = succeeded.at(-1)!.lastIndexedAt
+    expect(time).not.toBeNull()
+    expect(succeeded.filter(s => s.phase === 'done')).toHaveLength(1)
+
+    await writeManySessions('-proj', 20)
+    await writeFile(wrapped.marker, '')
+    await new Promise(resolve => setTimeout(resolve, 5)) // 時間往前走，誤更新才看得出來
+    const failedAgain = await round()
+    expect(failedAgain.filter(s => s.phase === 'done')).toEqual([expect.objectContaining({ lastIndexedAt: time })])
+    expect(failedAgain.at(-1)!.phase).toBe('done')
+  })
+
   it('rejects when the status callback throws, without an uncaught exception, and the next round works', async () => {
     await writeRichFixture()
     const client = createClient()
@@ -195,8 +240,10 @@ describe('write commands during a round', () => {
     const order: string[] = []
     const log = <T>(name: string, p: Promise<T>): Promise<T> => p.then((v) => { order.push(name); return v })
     let commands: Promise<unknown> | undefined
+    let deletedMidRound = false
     await log('round', client.triggerIndexer((status) => {
       if (status.phase === 'done') order.push('done')
+      else if (commands && db.getExclusionRules().some(r => r.mode === 'delete')) deletedMidRound = true
       if (status.phase !== 'indexing' || commands) return
       commands = Promise.all([
         log('compact', client.compactDatabase()),
@@ -207,9 +254,11 @@ describe('write commands during a round', () => {
     }))
     const [compacted, , , applied] = await commands as [{ bytesBefore: number }, void, void, { vacuumed: boolean }]
 
-    // 指令在這輪還沒結束時就做完了，只有 compact 等到這輪之後
-    for (const name of ['star', 'add+remove', 'apply']) expect(order.indexOf(name), order.join()).toBeLessThan(order.indexOf('done'))
-    expect(order.at(-1)).toBe('compact')
+    // 寫入在這輪還沒結束時就做完了；VACUUM（compact 與 apply 的後半）等到這輪之後
+    for (const name of ['star', 'add+remove']) expect(order.indexOf(name), order.join()).toBeLessThan(order.indexOf('done'))
+    for (const name of ['compact', 'apply']) expect(order.indexOf(name), order.join()).toBeGreaterThan(order.indexOf('done'))
+    // apply 的刪除與規則不等這輪：途中就看得到
+    expect(deletedMidRound).toBe(true)
     expect(compacted.bytesBefore).toBeGreaterThan(0)
     expect(applied.vacuumed).toBe(true)
 
@@ -220,10 +269,108 @@ describe('write commands during a round', () => {
     expect(integrity(db)).toEqual([{ integrity_check: 'ok' }])
   })
 
-  it('passes an error from the database back to the caller and keeps the worker', async () => {
-    const client = createClient()
+  it('passes an error from the database back to the caller and keeps the same worker', async () => {
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `fs.appendFileSync(marker, 'start;')`)
+    const client = createClient({ workerPath: wrapped.workerPath })
     await expect(client.setSessionStarred('nope', true)).rejects.toThrow('Session not found')
     await expect(client.triggerIndexer()).resolves.toBeUndefined()
+    expect(readFileSync(wrapped.marker, 'utf-8')).toBe('start;')
+  })
+})
+
+describe('VACUUM in a child process', () => {
+  async function indexedClient(overrides: Partial<IndexerClientOptions> = {}): Promise<IndexerClient> {
+    await writeManySessions('-keep', 3)
+    await writeManySessions('-drop', 3)
+    const client = createClient(overrides)
+    await client.triggerIndexer()
+    return client
+  }
+
+  it('writes and a round arriving meanwhile wait in order, then all succeed; reads are not blocked', async () => {
+    const held = holdVacuum(built.vacuumPath, tmpDir)
+    const client = await indexedClient({ vacuumPath: held.vacuumPath })
+    const order: string[] = []
+    const log = (name: string) => (): void => { order.push(name) }
+    const compact = client.compactDatabase().then(log('compact'))
+    await waitUntil(() => held.pid() !== undefined)
+
+    const writes = [
+      client.setSessionStarred('keep-000', true).then(log('star')),
+      client.setSessionStarred('keep-000', false).then(log('unstar')),
+      client.addExclusionRule(byProject('-keep')).then(log('add')),
+      client.applyExclusion(byProject('-drop')).then(log('apply')),
+    ]
+    const statuses: IndexerStatus[] = []
+    const round = client.triggerIndexer(s => statuses.push(s)).then(log('round'))
+    await new Promise(resolve => setTimeout(resolve, 100))
+    expect(order).toEqual([])
+    expect(statuses).toEqual([]) // 這輪還沒開始
+    const started = performance.now()
+    expect(db.getSessions('-drop')).toHaveLength(3)
+    expect(performance.now() - started).toBeLessThan(100)
+
+    held.release()
+    await Promise.all([compact, round, ...writes])
+    expect(order.filter(name => ['star', 'unstar', 'add'].includes(name))).toEqual(['star', 'unstar', 'add'])
+    // apply 的 VACUUM 排在先到的那輪後面
+    expect(order.indexOf('apply')).toBeGreaterThan(order.indexOf('round'))
+    expect(db.getSessions('-keep').some(s => s.starred)).toBe(false)
+    expect(db.getSessions('-drop')).toEqual([])
+    expect(held.starts()).toBe(2)
+  })
+
+  it('a VACUUM waits for the running round', async () => {
+    const held = holdVacuum(built.vacuumPath, tmpDir)
+    const client = await indexedClient({ vacuumPath: held.vacuumPath })
+    await writeManySessions('-more', 40)
+    let compact: Promise<unknown> | undefined
+    await client.triggerIndexer((s) => {
+      if (s.phase === 'indexing') compact ??= client.compactDatabase()
+      expect(held.starts()).toBe(0)
+    })
+    held.release()
+    await compact
+    expect(held.starts()).toBe(1)
+  })
+
+  it('really compacts the file', async () => {
+    const client = await indexedClient()
+    const applied = await client.applyExclusion(byProject('-drop'))
+    expect(applied.vacuumed).toBe(true)
+    expect(db.getDatabaseMaintenanceStats().freelistPages).toBe(0)
+  })
+
+  it.each([
+    ['fails', `console.error('disk is full'); process.exit(1)`, /disk is full/],
+    ['is killed', `process.kill(process.pid, 'SIGKILL')`, /SIGKILL|code/],
+  ])('a child that %s: applyExclusion resolves as not vacuumed, compact rejects, and the worker goes on', async (_name, script, message) => {
+    const vacuumPath = path.join(tmpDir, 'broken.cjs')
+    await writeFile(vacuumPath, script)
+    const client = await indexedClient({ vacuumPath })
+    await expect(client.applyExclusion(byProject('-drop'))).resolves.toMatchObject({ rule: { projectId: '-drop' }, vacuumed: false })
+    await expect(client.compactDatabase()).rejects.toThrow(message)
+    await expect(client.setSessionStarred('keep-000', true)).resolves.toBeUndefined()
+  })
+
+  it('the worker dying during the VACUUM: a committed deletion resolves, the child is killed and writes work again', async () => {
+    const held = holdVacuum(built.vacuumPath, tmpDir)
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `
+      const timer = setInterval(() => { if (fs.existsSync(marker)) { fs.rmSync(marker); throw new Error('boom') } }, 5)
+      timer.unref()`)
+    const client = await indexedClient({ workerPath: wrapped.workerPath, vacuumPath: held.vacuumPath })
+    const applied = client.applyExclusion(byProject('-drop'))
+    await waitUntil(() => held.pid() !== undefined)
+    const star = client.setSessionStarred('keep-000', true)
+    star.catch(() => {})
+    await writeFile(wrapped.marker, '')
+
+    const result = await applied
+    expect(result).toEqual({ rule: db.getExclusionRules()[0], releasedBytes: 0, vacuumed: false })
+    expect(result.rule.projectId).toBe('-drop')
+    await expect(star).rejects.toThrow('boom')
+    await expect(client.setSessionStarred('keep-000', true)).resolves.toBeUndefined()
+    await waitUntil(() => !isAlive(held.pid()!)) // SIGKILL 送出後過一下才生效；沒送的話它會活到 10 秒後
   })
 })
 
@@ -234,7 +381,7 @@ describe('when the worker dies', () => {
     ['exits unexpectedly', 'process.exit(7)', /exited unexpectedly \(code 7\)/],
   ])('%s: the round and pending commands reject, and the next trigger recovers', async (_name, death, message) => {
     await writeManySessions('-proj', 40)
-    const wrapped = wrapIndexerWorker(workerPath, tmpDir, `
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `
       if (!fs.existsSync(marker)) {
         const post = parentPort.postMessage.bind(parentPort)
         parentPort.postMessage = (m) => {
@@ -273,7 +420,7 @@ describe('quitting', () => {
   it('mid-round: a write already sent is kept, the database is healthy and the rest is indexed next time', async () => {
     await writeManySessions('-proj', 80)
     const client = createClient()
-    let stopping: Promise<{ clean: boolean }> | undefined
+    let stopping: Promise<void> | undefined
     let star: Promise<void> | undefined
     const round = client.triggerIndexer((s) => {
       if (s.current !== 5 || stopping) return
@@ -282,8 +429,7 @@ describe('quitting', () => {
     })
     await expect(round).rejects.toThrow('quitting')
     await expect(star).resolves.toBeUndefined()
-    await expect(stopping).resolves.toEqual({ clean: true })
-    expect(existsSync(`${dbPath}.pending.json`)).toBe(false)
+    await stopping
     await expect(client.setSessionStarred('proj-000', false)).rejects.toThrow('quitting')
 
     db.close()
@@ -296,49 +442,78 @@ describe('quitting', () => {
     expect(db.getSessions('-proj')).toHaveLength(80)
   })
 
-  it('during a VACUUM: gives up after the limit, and writes still waiting are redone at the next start', async () => {
-    await writeManySessions('-keep', 2)
-    await writeManySessions('-drop', 2)
-    // VACUUM 換成一個跑一秒以上、拿著寫入鎖、JS 中斷不了的原生呼叫
-    const wrapped = wrapIndexerWorker(workerPath, tmpDir, `
-      const exec = Sqlite.prototype.exec
-      Sqlite.prototype.exec = function (sql) {
-        if (sql !== 'VACUUM') return exec.call(this, sql)
-        exec.call(this, 'BEGIN IMMEDIATE')
-        fs.writeFileSync(marker, '')
-        this.prepare('WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 20000000) SELECT count(*) FROM c').get()
-        return exec.call(this, 'COMMIT')
-      }`)
-    const client = createClient({ workerPath: wrapped.workerPath })
+  it('during a VACUUM: kills the child, commits every accepted write exactly once and skips the rest of the VACUUM', async () => {
+    for (const project of ['-keep', '-drop', '-drop2']) await writeManySessions(project, 2)
+    const held = holdVacuum(built.vacuumPath, tmpDir)
+    const client = createClient({ vacuumPath: held.vacuumPath })
     await client.triggerIndexer()
-    const rejected = [client.applyExclusion(byProject('-drop'))]
-    await waitUntil(() => existsSync(wrapped.marker))
-    // 主程序的讀取不受 VACUUM 影響，也看得到刪除已經生效
-    const readStart = performance.now()
-    expect(db.getSessions('-drop')).toEqual([])
-    expect(performance.now() - readStart).toBeLessThan(200)
+    const running = client.applyExclusion(byProject('-drop'))
+    await waitUntil(() => held.pid() !== undefined)
+    expect(writeLockIsFree()).toBe(false)
 
-    const queued = [client.setSessionStarred('keep-000', true), client.addExclusionRule(byProject('-keep'))]
-    const settled = Promise.allSettled([...rejected, ...queued])
-    const { clean } = await client.stop(200)
-    expect(clean).toBe(false)
-    expect(writeLockIsFree()).toBe(false) // 沒有等它跑完
-    expect((await settled).map(r => r.status)).toEqual(['rejected', 'rejected', 'rejected'])
+    const roundStatus = vi.fn()
+    const round = client.triggerIndexer(roundStatus) // 排在正在跑的 VACUUM 後面第一個
+    const star = client.setSessionStarred('keep-000', true)
+    const add = client.addExclusionRule(byProject('-keep'))
+    const queued = client.applyExclusion(byProject('-drop2'))
+    const compact = client.compactDatabase()
+    const rejected = Promise.allSettled([compact, round])
+    const started = performance.now()
+    await client.stop()
+    expect(performance.now() - started).toBeLessThan(2000)
 
-    // 正式版這時強制結束程序；測試裡等那個原生呼叫跑完、放開鎖
-    await waitUntil(writeLockIsFree)
+    expect(isAlive(held.pid()!)).toBe(false)
+    expect(held.starts()).toBe(1)
+    await expect(running).resolves.toMatchObject({ rule: { projectId: '-drop' }, releasedBytes: 0, vacuumed: false })
+    await expect(queued).resolves.toMatchObject({ rule: { projectId: '-drop2' }, releasedBytes: 0, vacuumed: false })
+    await expect(star).resolves.toBeUndefined()
+    await expect(add).resolves.toMatchObject({ projectId: '-keep' })
+    expect((await rejected).map(r => r.status)).toEqual(['rejected', 'rejected'])
+    expect(roundStatus).not.toHaveBeenCalled() // 結束途中沒有開始下一個工作
+
     db.close()
     db = new Database(dbPath)
-    expect(db.getSessions('-keep').some(s => s.starred)).toBe(false)
-    replayPendingWrites(db, dbPath)
-    expect(db.getSessions('-keep').filter(s => s.starred).map(s => s.id)).toEqual(['keep-000'])
-    // 已經 commit 的排除不會重做一次（那會多一條規則）
-    expect(db.getExclusionRules().map(r => [r.projectId, r.mode]).sort()).toEqual([['-drop', 'delete'], ['-keep', 'rule-only']])
-    expect(existsSync(`${dbPath}.pending.json`)).toBe(false)
+    expect(db.getSessions('-keep').find(s => s.id === 'keep-000')!.starred).toBe(true)
+    expect(db.getSessions('-drop')).toEqual([])
+    expect(db.getSessions('-drop2')).toEqual([])
+    expect(db.getExclusionRules().map(r => [r.projectId, r.mode]).sort()).toEqual([['-drop', 'delete'], ['-drop2', 'delete'], ['-keep', 'rule-only']])
     expect(integrity(db)).toEqual([{ integrity_check: 'ok' }])
   })
 
+  it('mid-round with an exclusion waiting to VACUUM: the deletion is kept and reported, no VACUUM is started', async () => {
+    await writeManySessions('-drop', 2)
+    const held = holdVacuum(built.vacuumPath, tmpDir)
+    const client = createClient({ vacuumPath: held.vacuumPath })
+    await client.triggerIndexer()
+    await writeManySessions('-keep', 60)
+    let applied: Promise<unknown> | undefined
+    let stopping: Promise<void> | undefined
+    await expect(client.triggerIndexer((s) => {
+      if (s.current !== 5 || applied) return
+      applied = client.applyExclusion(byProject('-drop'))
+      stopping = client.stop()
+    })).rejects.toThrow('quitting')
+    await stopping
+    await expect(applied).resolves.toMatchObject({ rule: { projectId: '-drop' }, releasedBytes: 0, vacuumed: false })
+    expect(held.starts()).toBe(0)
+    expect(db.getSessions('-drop')).toEqual([])
+    expect(db.getExclusionRules()).toHaveLength(1)
+  })
+
+  it('a hung worker is given up on after the limit, with a log that says what was not confirmed', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, 'fs.writeFileSync(marker, \'\'); for (;;) {}')
+    const client = createClient({ workerPath: wrapped.workerPath })
+    const star = client.setSessionStarred('x', true)
+    star.catch(() => {})
+    await waitUntil(() => existsSync(wrapped.marker))
+    await client.stop(100)
+    await expect(star).rejects.toThrow('quitting')
+    expect(error.mock.calls.flat().join()).toMatch(/did not stop within 100 ms.*1 write/)
+    error.mockRestore()
+  })
+
   it('does nothing when no worker was ever started', async () => {
-    await expect(createClient().stop()).resolves.toEqual({ clean: true })
+    await expect(createClient().stop()).resolves.toBeUndefined()
   })
 })

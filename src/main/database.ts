@@ -95,7 +95,7 @@ export interface IndexSessionParams {
   messages: MessageInput[]
 }
 
-/** deleteExcluded 的結果，交給 vacuumAfterDelete 接著算釋放了多少 */
+/** deleteExcluded 的結果：要不要接著 VACUUM、釋放了多少都從這裡算 */
 export interface ExclusionDeletion {
   rule: ExclusionRule
   deletedCount: number
@@ -1828,7 +1828,7 @@ export class Database {
 
   /**
    * 壓縮 DB：執行 VACUUM。回傳壓縮前後 bytes。
-   * VACUUM 期間拿著寫入鎖，別的連線照樣能讀（WAL）。本連線會卡住：1GB 資料上可能 10-30s。
+   * 期間拿著寫入鎖，別的連線照樣能讀（WAL）；本連線會卡住，1GB 資料上可能 10-30s，所以 app 執行期間交給子程序（databaseVacuum）。
    * VACUUM 不能在 transaction 內執行（SQLite 限制）。
    */
   compactDatabase(): CompactResult {
@@ -2001,14 +2001,22 @@ export class Database {
     this.db.prepare('DELETE FROM exclusion_rules WHERE id = ?').run(id)
   }
 
-  /** 套用規則：刪除並寫規則（deleteExcluded），再 VACUUM（vacuumAfterDelete）。呼叫端勿將本方法包入另一層 transaction。 */
+  /**
+   * 套用規則：刪除並寫規則（deleteExcluded），再 VACUUM，一次在本連線做完。呼叫端勿將本方法包入另一層 transaction。
+   * app 執行期間不走這裡：索引 worker 自己呼叫 deleteExcluded，VACUUM 交給子程序（databaseVacuum）。
+   * VACUUM 為「已 commit delete 後」的 best-effort 壓縮；失敗不 throw，避免讓 caller 以為刪除失敗（資料已永久刪除）。
+   */
   applyExclusion(rawRule: ExclusionRuleInput): ApplyExclusionResult {
-    const deletion = this.deleteExcluded(rawRule)
-    return { rule: deletion.rule, ...this.vacuumAfterDelete(deletion) }
+    const { rule, deletedCount, bytesBefore } = this.deleteExcluded(rawRule)
+    let vacuumed = false
+    if (deletedCount > 0) {
+      try { this.db.exec('VACUUM'); vacuumed = true } catch { /* delete already committed */ }
+    }
+    return { rule, releasedBytes: Math.max(0, bytesBefore - this.getDbBytes()), vacuumed }
   }
 
   /**
-   * 套用規則的第一步：找出匹配 session → 刪除（含 subagent、sessions_fts manual delete、CASCADE 連帶）→ 寫規則。
+   * 套用規則、不含 VACUUM：找出匹配 session → 刪除（含 subagent、sessions_fts manual delete、CASCADE 連帶）→ 寫規則。
    * 回傳時已 commit。跟 VACUUM 分開，是因為 VACUUM 可能跑幾十秒，索引 worker 要能先回報「已經刪了」。
    */
   deleteExcluded(rawRule: ExclusionRuleInput): ExclusionDeletion {
@@ -2036,18 +2044,6 @@ export class Database {
       return createdRule
     })
     return { rule: created, deletedCount, bytesBefore }
-  }
-
-  /**
-   * 套用規則的第二步：VACUUM（不能在 transaction 內執行）。沒刪到東西就不跑。
-   * 這是「已 commit delete 後」的 best-effort 壓縮；失敗不 throw，避免讓 caller 以為刪除失敗（資料已永久刪除）。
-   */
-  vacuumAfterDelete({ deletedCount, bytesBefore }: ExclusionDeletion): { releasedBytes: number; vacuumed: boolean } {
-    let vacuumed = false
-    if (deletedCount > 0) {
-      try { this.db.exec('VACUUM'); vacuumed = true } catch { /* delete already committed */ }
-    }
-    return { releasedBytes: Math.max(0, bytesBefore - this.getDbBytes()), vacuumed }
   }
 
   /**
