@@ -14,6 +14,7 @@ vi.mock('electron', () => ({
 import { ipcMain, BrowserWindow } from 'electron'
 import { Database, type MessageInput } from '../src/main/database'
 import { registerIpcHandlers, sendIndexerStatus } from '../src/main/ipc-handlers'
+import type { DatabaseWriter } from '../src/main/indexerClient'
 
 /** 取得某 channel 註冊的 handler callback */
 function getHandler(channel: string) {
@@ -79,14 +80,28 @@ function seedData(db: Database) {
   db.updateProjectStats('proj-1')
 }
 
+/** 代替索引 worker：直接寫進同一個 DB（真的 worker 在 indexerClient.test.ts 驗） */
+function directWriter(db: Database): DatabaseWriter {
+  return {
+    setSessionStarred: vi.fn(async (sessionId, starred) => db.setSessionStarred(sessionId, starred)),
+    addExclusionRule: vi.fn(async (rule) => db.addExclusionRule(rule)),
+    removeExclusionRule: vi.fn(async (id) => db.removeExclusionRule(id)),
+    applyExclusion: vi.fn(async (rule) => db.applyExclusion(rule)),
+    compactDatabase: vi.fn(async () => db.compactDatabase()),
+    triggerIndexer: vi.fn(async () => {}),
+  }
+}
+
 describe('IPC Handlers', () => {
   let db: Database
+  let writer: DatabaseWriter
   const event = {} as IpcMainInvokeEvent
 
   beforeEach(() => {
     vi.clearAllMocks()
     db = new Database(':memory:')
-    registerIpcHandlers(db)
+    writer = directWriter(db)
+    registerIpcHandlers(db, writer)
   })
 
   afterEach(() => {
@@ -305,31 +320,29 @@ describe('IPC Handlers', () => {
   })
 
   describe('storage:apply (apply-token handshake)', () => {
-    it('consumes a preview token to delete bound rule', () => {
+    it('consumes a preview token to delete bound rule', async () => {
       seedData(db)
       const previewHandler = getHandler('storage:preview')
       const { applyToken } = previewHandler(event, { projectId: 'proj-1', dateFrom: null, dateTo: null })
 
       const applyHandler = getHandler('storage:apply')
-      const result = applyHandler(event, applyToken, 'delete')
+      const result = await applyHandler(event, applyToken, 'delete')
       expect(result.rule.projectId).toBe('proj-1')
       expect(result.rule.mode).toBe('delete')
-      expect(typeof result.releasedBytes).toBe('number')
-      expect(typeof result.vacuumed).toBe('boolean')
+      expect(writer.applyExclusion).toHaveBeenCalledTimes(1)
       expect(db.getMessages('sess-1')).toEqual([])
       expect(db.getExclusionRules()).toHaveLength(1)
     })
 
-    it('rule-only mode keeps the matching sessions and records a rule-only rule', () => {
+    it('rule-only mode keeps the matching sessions and records a rule-only rule', async () => {
       seedData(db)
       const previewHandler = getHandler('storage:preview')
       const { applyToken } = previewHandler(event, { projectId: 'proj-1', dateFrom: null, dateTo: null })
 
       const applyHandler = getHandler('storage:apply')
-      const result = applyHandler(event, applyToken, 'rule-only')
+      const result = await applyHandler(event, applyToken, 'rule-only')
       expect(result.rule.mode).toBe('rule-only')
-      expect(result.releasedBytes).toBe(0)
-      expect(result.vacuumed).toBe(false)
+      expect(result).toEqual({ rule: db.getExclusionRules()[0] })
       expect(db.getMessages('sess-1')).toHaveLength(2)
       expect(db.getExclusionRules()).toHaveLength(1)
     })
@@ -345,7 +358,7 @@ describe('IPC Handlers', () => {
       expect(db.getExclusionRules()).toEqual([])
     })
 
-    it('an unknown mode is rejected without consuming the token', () => {
+    it('an unknown mode is rejected without consuming the token', async () => {
       seedData(db)
       const previewHandler = getHandler('storage:preview')
       const { applyToken } = previewHandler(event, { projectId: 'proj-1', dateFrom: null, dateTo: null })
@@ -353,7 +366,7 @@ describe('IPC Handlers', () => {
       expect(() => applyHandler(event, applyToken, 'bogus')).toThrow(/Invalid exclusion mode/)
       expect(db.getMessages('sess-1')).toHaveLength(2)
       // 模式錯是呼叫端的 bug，不該逼使用者重新預覽：同一個 token 仍可用
-      const result = applyHandler(event, applyToken, 'rule-only')
+      const result = await applyHandler(event, applyToken, 'rule-only')
       expect(result.rule.mode).toBe('rule-only')
     })
 
@@ -375,12 +388,12 @@ describe('IPC Handlers', () => {
       expect(db.getMessages('sess-1')).toHaveLength(2)
     })
 
-    it('token is one-time: second apply with same token throws', () => {
+    it('token is one-time: second apply with same token throws', async () => {
       seedData(db)
       const previewHandler = getHandler('storage:preview')
       const { applyToken } = previewHandler(event, { projectId: 'proj-1', dateFrom: null, dateTo: null })
       const applyHandler = getHandler('storage:apply')
-      applyHandler(event, applyToken, 'delete')
+      await applyHandler(event, applyToken, 'delete')
       expect(() => applyHandler(event, applyToken, 'delete')).toThrow(/expired or invalid/)
     })
 
@@ -395,16 +408,16 @@ describe('IPC Handlers', () => {
   })
 
   describe('storage:remove-rule', () => {
-    it('removes the rule by id', () => {
+    it('removes the rule by id', async () => {
       seedData(db)
       const previewHandler = getHandler('storage:preview')
       const { applyToken } = previewHandler(event, { projectId: 'proj-1', dateFrom: null, dateTo: null })
       const applyHandler = getHandler('storage:apply')
-      const { rule } = applyHandler(event, applyToken, 'delete')
+      const { rule } = await applyHandler(event, applyToken, 'delete')
       expect(db.getExclusionRules()).toHaveLength(1)
 
       const removeHandler = getHandler('storage:remove-rule')
-      removeHandler(event, rule.id)
+      await removeHandler(event, rule.id)
       expect(db.getExclusionRules()).toEqual([])
     })
 
@@ -427,13 +440,78 @@ describe('IPC Handlers', () => {
     })
   })
 
+  // writer 自己決定何時完成、回什麼，跟 db 無關：handler 不等它、或自己另外算一份，都會被抓到
+  describe.each([
+    ['storage:compact', 'compactDatabase', { bytesBefore: 3, bytesAfter: 1, releasedBytes: 2 }],
+    ['indexer:reindex', 'triggerIndexer', undefined],
+  ] as const)('%s waits for the writer', (channel, method, value) => {
+    it('and forwards its result', async () => {
+      const { promise, resolve } = Promise.withResolvers<never>()
+      vi.mocked(writer[method]).mockReturnValueOnce(promise)
+      let settled = false
+      const call = Promise.resolve(getHandler(channel)(event)).finally(() => { settled = true })
+      await new Promise((done) => setTimeout(done, 5))
+      expect(writer[method]).toHaveBeenCalledTimes(1)
+      expect(settled).toBe(false)
+      resolve(value as never)
+      await expect(call).resolves.toEqual(value)
+    })
+
+    it('and forwards its error', async () => {
+      vi.mocked(writer[method]).mockRejectedValueOnce(new Error('from the writer'))
+      await expect(getHandler(channel)(event)).rejects.toThrow('from the writer')
+    })
+  })
+
   describe('storage:compact', () => {
-    it('executes VACUUM and returns byte deltas', () => {
+    it('executes VACUUM and returns byte deltas', async () => {
       const handler = getHandler('storage:compact')
-      const result = handler(event)
+      const result = await handler(event)
       expect(typeof result.bytesBefore).toBe('number')
       expect(typeof result.bytesAfter).toBe('number')
       expect(result.releasedBytes).toBeGreaterThanOrEqual(0)
+    })
+  })
+
+  // 啟動後主程序的連線只准讀（index.ts 的 db.blockWrites）：每個 channel 都跑一次，漏改的寫入會丟 SQLITE_READONLY
+  describe('with the main connection blocked from writing', () => {
+    const rule = { projectId: 'proj-1', dateFrom: null, dateTo: null }
+
+    it('every reading channel still works', async () => {
+      seedData(db)
+      db.blockWrites()
+      const args: Record<string, unknown[]> = {
+        'projects:list': [], 'sessions:list': ['proj-1'], 'session:load': ['sess-1'], 'search:query': ['hello'],
+        'search:sessions': ['test'], 'message:context': [1], 'session:token-stats': ['sess-1'], 'files:history': ['/a'],
+        'files:session': ['sess-1'], 'session:related': ['sess-1'], 'session:subagents': ['sess-1'], 'session:tasks': ['sess-1'],
+        'stats:usage': [], 'stats:projects': [], 'stats:tools': [], 'stats:tags': [], 'stats:patterns': [], 'stats:efficiency': [],
+        'stats:waste': [], 'stats:project-health': [], 'storage:overview': [], 'storage:preview': [rule], 'storage:db-stats': [],
+      }
+      for (const [channel, params] of Object.entries(args)) await getHandler(channel)(event, ...params)
+      // 新增的 channel 要歸到這裡、或歸到下面交給 writer 的那組
+      const elsewhere = ['session:set-starred', 'storage:apply', 'storage:remove-rule', 'storage:compact', 'indexer:reindex',
+        'export:markdown', 'updates:check', 'updates:get-state', 'updates:open-release', 'updates:dismiss']
+      expect(vi.mocked(ipcMain.handle).mock.calls.map(c => c[0]).sort()).toEqual([...Object.keys(args), ...elsewhere].sort())
+      expect(getHandler('search:query')(event, 'hello').results).toHaveLength(1)
+    })
+
+    it('every write goes to the writer and its failure reaches the caller', async () => {
+      seedData(db)
+      db.blockWrites()
+      const apply = (mode: string): unknown =>
+        getHandler('storage:apply')(event, getHandler('storage:preview')(event, rule).applyToken, mode)
+      // directWriter 寫的是同一條唯讀連線，所以每個都該被拒絕：證明 handler 等的是 writer 的結果
+      await expect(getHandler('session:set-starred')(event, 'sess-1', true)).rejects.toThrow(/readonly/)
+      await expect(apply('delete')).rejects.toThrow(/readonly/)
+      await expect(apply('rule-only')).rejects.toThrow(/readonly/)
+      await expect(getHandler('storage:remove-rule')(event, 1)).rejects.toThrow(/readonly/)
+      await expect(getHandler('storage:compact')(event)).rejects.toThrow(/readonly/)
+      await getHandler('indexer:reindex')(event)
+      expect(writer.setSessionStarred).toHaveBeenCalledWith('sess-1', true)
+      expect(writer.applyExclusion).toHaveBeenCalledWith(rule)
+      expect(writer.addExclusionRule).toHaveBeenCalledWith(rule)
+      expect(writer.removeExclusionRule).toHaveBeenCalledWith(1)
+      expect(writer.triggerIndexer).toHaveBeenCalledWith(sendIndexerStatus)
     })
   })
 

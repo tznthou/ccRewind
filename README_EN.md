@@ -105,7 +105,7 @@ Built for depth, not breadth.
 |---------|-------------|
 | **Data Preservation** | Automatically archives conversations when JSONL files are deleted — text, tool calls and results, and thinking all stay in the index; the base64 data in image and PDF blocks and thinking signatures are replaced with markers |
 | **Storage Management** | Inspect index DB footprint (size, session/message counts, per-project breakdown with visual bars) and manage what gets indexed via exclusion rules — exclude an entire project in one click or a date range, choosing either to keep existing data and only stop indexing new sessions, or to delete it and reclaim space. Deleting requires a checkbox acknowledgement (plus a red banner above 50% impact), with an apply-token IPC handshake closing the renderer trust-boundary gap |
-| **DB Compaction** | Storage page surfaces reclaimable space (`freelist × page_size` from live PRAGMA reads) with a one-click VACUUM button that releases pages left behind by SQLite DELETE. The confirm dialog spells out that compaction only reorganizes file structure and never deletes conversations |
+| **DB Compaction** | Storage page surfaces reclaimable space (`freelist × page_size` from live PRAGMA reads) with a one-click VACUUM button that releases pages left behind by SQLite DELETE. The confirm dialog spells out that compaction only reorganizes file structure and never deletes conversations. It runs in the background: keep browsing while stars, rule changes and syncs wait their turn |
 | **Image & Signature Slimming** | Flags messages that include an image directly, such as a pasted screenshot. The app never renders the base64 data of image and PDF blocks (including screenshots inside tool results) as images or documents, and never shows the encrypted signatures on thinking blocks, so that data is stored as a marker while the other fields stay, cutting the space it used to take. The v1.24.0 upgrade applies this to existing data too |
 | **Incremental Indexing** | Scans all JSONL on first launch, processes only new/modified files afterwards. Resumed sessions are automatically UUID-deduplicated, preventing duplicate messages |
 | **Auto DB Migration** | Schema changes applied automatically on startup. Upgrades that rewrite existing data make the first launch take longer, depending on the data and the machine (v1.24.0: about 8 seconds of processing on the maintainer's 1.9 GB index) |
@@ -211,15 +211,28 @@ See **[docs/USER-GUIDE_EN.md](docs/USER-GUIDE_EN.md)** for detailed usage — Se
 
 ```mermaid
 graph TB
-    subgraph Main Process
-        FS[File Scanner<br>~/.claude/projects/] --> JP[JSONL Parser]
+    subgraph Indexer Worker
+        IW[Index scheduling + all writes<br>stars · exclusion rules · deletions] --> FS[File Scanner<br>~/.claude/projects/]
+        FS --> JP[JSONL Parser]
         JP --> SM[Summary Engine<br>intent + outcome + tags]
-        JP --> DB[(SQLite + FTS5<br>+ session_files<br>+ exclusion_rules)]
-        SM --> DB
-        DB --> IPC[IPC Handlers<br>sessions · search · stats · files<br>related · export · storage]
+    end
+
+    VC[VACUUM child process]
+    DB[(SQLite + FTS5<br>+ session_files<br>+ exclusion_rules)]
+
+    subgraph Main Process
+        IPC[IPC Handlers<br>sessions · search · stats · files<br>related · export · storage]
         EX[Markdown Exporter] --> IPC
         AT[Apply-Token Handshake<br>one-time UUID · 60s TTL] --> IPC
     end
+
+    JP --> DB
+    SM --> DB
+    IW --> DB
+    IW --> VC
+    VC --> DB
+    DB -->|read-only| IPC
+    IPC -->|index · write · compact| IW
 
     subgraph Renderer Process
         SB[Sidebar<br>Project List + Session List + Search]
@@ -317,6 +330,9 @@ ccRewind/
 │   │   ├── parser.ts          # JSONL parser
 │   │   ├── database.ts        # SQLite + FTS5 management (incl. sessions_fts)
 │   │   ├── indexer.ts         # Incremental indexer
+│   │   ├── indexerWorker.ts   # Worker thread: indexing and every database write after startup
+│   │   ├── indexerClient.ts   # Main-process interface to the worker
+│   │   ├── databaseVacuum.ts  # Child process that runs VACUUM
 │   │   ├── summarizer.ts      # Session auto-summary (heuristic)
 │   │   ├── task-parser.ts     # Tasks JSON parser (~/.claude/tasks/)
 │   │   ├── exporter.ts        # Markdown export

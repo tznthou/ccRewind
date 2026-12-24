@@ -34,6 +34,18 @@ describe('translate', () => {
   })
 })
 
+// 壓縮在背景跑：畫面照常可用，結束 app 也安全。舊文案叫使用者等著、別關視窗
+describe('compaction texts', () => {
+  it.each(['storage.maintenance.confirmTextSuffix', 'storage.maintenance.compacting'] as const)('%s says what works, what waits and that quitting is safe', (key) => {
+    const zh = messages['zh-TW'][key]
+    const en = messages.en[key]
+    expect(zh).not.toMatch(/請勿|暫停回應|10 至 30/)
+    expect(en).not.toMatch(/unresponsive|do not close|10–30/i)
+    for (const fact of [/照常瀏覽/, /星號.*排除規則.*同步.*等/, /正在同步/, /結束 app.*取消.*不會遺失資料/]) expect(zh).toMatch(fact)
+    for (const fact of [/keep browsing/i, /stars, exclusion rules and sync wait/i, /sync is running/i, /quitting.*cancels.*no data is lost/i]) expect(en).toMatch(fact)
+  })
+})
+
 describe('translate params', () => {
   it('substitutes {key} placeholders', () => {
     const consoleSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})

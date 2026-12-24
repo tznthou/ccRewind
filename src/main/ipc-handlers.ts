@@ -4,7 +4,7 @@ import type { Database } from './database'
 import type { ExclusionMode, ExclusionRuleInput, IndexerStatus, SearchOptions } from '../shared/types'
 import { isCalendarDate } from '../shared/localDate'
 import { exportSessionAsMarkdown } from './exporter'
-import { triggerIndexer } from './indexer'
+import type { DatabaseWriter } from './indexerClient'
 import { checkForUpdates, getUpdateState, openReleasePage, dismissUpdate } from './updater'
 
 /** 將 unknown 轉為 optional string（IPC 參數驗證用） */
@@ -57,8 +57,8 @@ function parseSearchOptions(v: unknown): SearchOptions | undefined {
   return opts
 }
 
-/** 註冊所有 IPC handlers（invoke/handle 模式） */
-export function registerIpcHandlers(db: Database): void {
+/** 註冊所有 IPC handlers（invoke/handle 模式）。db 只拿來讀，寫入與索引都交給 writer（索引 worker） */
+export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void {
   ipcMain.handle('projects:list', () => db.getProjects())
 
   ipcMain.handle('sessions:list', (_event, projectId: unknown) => {
@@ -134,7 +134,7 @@ export function registerIpcHandlers(db: Database): void {
   ipcMain.handle('session:set-starred', (_event, sessionId: unknown, starred: unknown) => {
     if (typeof sessionId !== 'string') throw new Error('Invalid sessionId')
     if (typeof starred !== 'boolean') throw new Error('Invalid starred')
-    db.setSessionStarred(sessionId, starred)
+    return writer.setSessionStarred(sessionId, starred)
   })
 
   // ── Phase 3.5: 統計儀表板 ──
@@ -212,22 +212,23 @@ export function registerIpcHandlers(db: Database): void {
     const exclusionMode = parseExclusionMode(mode)
     const rule = applyToken.rule
     applyToken = null // one-time consume
-    if (exclusionMode === 'delete') return db.applyExclusion(rule)
-    return { rule: db.addExclusionRule(rule), releasedBytes: 0, vacuumed: false }
+    if (exclusionMode === 'delete') return writer.applyExclusion(rule)
+    return writer.addExclusionRule(rule).then(created => ({ rule: created }))
   })
 
   ipcMain.handle('storage:remove-rule', (_event, id: unknown) => {
     if (typeof id !== 'number' || !Number.isInteger(id) || id < 0) {
       throw new Error('Invalid rule id')
     }
-    db.removeExclusionRule(id)
+    return writer.removeExclusionRule(id)
   })
 
   ipcMain.handle('storage:db-stats', () => db.getDatabaseMaintenanceStats())
 
-  // VACUUM 期間其他 query 會被阻塞。1GB 資料上可能 10-30 秒。
+  // 在子程序裡跑：等正在跑的索引結束才開始，1GB 資料上 VACUUM 可能 10-30 秒。期間讀取照常，其他寫入與索引要排隊。
+  // 已經有一個在排隊或在跑時共用它，拿到同一個結果。
   // 呼叫端負責 UX（loading 狀態 / 禁止其他操作）。
-  ipcMain.handle('storage:compact', () => db.compactDatabase())
+  ipcMain.handle('storage:compact', () => writer.compactDatabase())
 
   // ── 更新檢查 ──
 
@@ -245,7 +246,7 @@ export function registerIpcHandlers(db: Database): void {
   // ── Indexer 手動觸發（D-1.5）──
   // focus auto-trigger 與此 handler 共用 triggerIndexer，in-flight 期間
   // 並發呼叫拿到同一個 Promise，不會重複跑。
-  ipcMain.handle('indexer:reindex', () => triggerIndexer(db, sendIndexerStatus))
+  ipcMain.handle('indexer:reindex', () => writer.triggerIndexer(sendIndexerStatus))
 }
 
 /** 廣播 indexer 進度到所有 renderer window */
