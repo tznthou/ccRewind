@@ -1,6 +1,6 @@
-// Start the packaged app and take it through its life cycle: quit right after start, index, star, delete, compact,
-// quit, start again. The unit tests mock Electron, so they cannot see how the real one treats a quit: a quit before
-// the page had loaded once left the app half closed while every test passed (#193).
+// Start the packaged app and take it through its life cycle: quit before the page loads, index, star, delete,
+// compact, quit, start again. The unit tests mock Electron, so they cannot see how the real one treats a quit: a quit
+// before the page had loaded once left the app half closed while every test passed (#193).
 //
 // Usage: node scripts/packaged-lifecycle-smoke.mjs <path to the packaged executable>
 //
@@ -9,8 +9,8 @@
 // data this small the VACUUM is over before a quit can arrive).
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { openPageSocket } from './cdp-client.mjs'
@@ -18,6 +18,10 @@ import { openPageSocket } from './cdp-client.mjs'
 const START_LIMIT_MS = 30_000
 const QUIT_LIMIT_MS = 10_000
 const EARLY_QUITS = 3
+/** Long enough for a page that is not held to load, so that a switch that stopped working is noticed */
+const HELD_PAGE_MS = 1000
+/** What the main process and the worker log when a shutdown or a write goes wrong; the exit code is 0 all the same */
+const LOGGED_FAILURE = /Failed to shut down cleanly|\[indexer\]|Indexer failed|Focus reindex failed/
 
 const executable = process.argv[2]
 if (!executable || !existsSync(executable)) {
@@ -41,55 +45,85 @@ async function waitFor(what, probe, limitMs = START_LIMIT_MS, intervalMs = 50) {
   }
 }
 
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const { port } = server.address()
-      server.close(() => resolve(port))
-    })
-  })
-}
-
 const running = new Set()
 
-async function start(home) {
-  const port = await freePort()
+/** Connect to the browser-level debugging socket */
+async function connect(url) {
+  const socket = new WebSocket(url)
+  let timer
+  try {
+    await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error(`no answer from the debugging port in ${START_LIMIT_MS} ms`)), START_LIMIT_MS)
+      socket.addEventListener('open', resolve)
+      socket.addEventListener('error', () => reject(new Error('cannot connect to the debugging port')))
+    })
+  } catch (err) {
+    socket.close()
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+  return socket
+}
+
+async function start(home, ...switches) {
+  const userData = path.join(home, 'userdata')
+  // The app picks a free port and writes it here. Reading it from our own directory, instead of choosing a port
+  // beforehand, means we can only ever reach the app started below and never another ccRewind with real data.
+  const portFile = path.join(userData, 'DevToolsActivePort')
+  rmSync(portFile, { force: true })
   // os.homedir() reads HOME on macOS and USERPROFILE on Windows
   const env = { ...process.env, HOME: home, USERPROFILE: home }
   delete env.ELECTRON_RUN_AS_NODE
-  const app = spawn(executable, [`--user-data-dir=${path.join(home, 'userdata')}`, `--remote-debugging-port=${port}`], { env, stdio: ['ignore', 'pipe', 'pipe'] })
+  const app = spawn(executable, [`--user-data-dir=${userData}`, '--remote-debugging-port=0', ...switches], { env, stdio: ['ignore', 'pipe', 'pipe'] })
   running.add(app)
   let log = ''
   app.stdout.on('data', (chunk) => { log += chunk })
   app.stderr.on('data', (chunk) => { log += chunk })
   let ended = null
   const exited = new Promise((resolve) => {
-    app.once('error', (err) => { ended = { error: err.message }; resolve() })
+    app.once('error', (err) => { running.delete(app); ended = { error: err.message }; resolve() })
     app.once('exit', (code, signal) => { running.delete(app); ended = { code, signal }; resolve() })
   })
+  const outputClosed = new Promise((resolve) => { app.once('close', resolve) })
 
-  const { webSocketDebuggerUrl } = await waitFor('the debugging port', async () => {
+  const [, port, browserPath] = await waitFor('the debugging port', () => {
     assert(!ended, `the app ended while starting: ${JSON.stringify(ended)}\n${log}`)
-    return fetch(`http://127.0.0.1:${port}/json/version`).then((res) => res.json(), () => null)
-  }, START_LIMIT_MS, 10)
-  const browser = new WebSocket(webSocketDebuggerUrl)
-  await new Promise((resolve, reject) => {
-    browser.addEventListener('open', resolve)
-    browser.addEventListener('error', () => reject(new Error('cannot connect to the debugging port')))
-  })
+    try {
+      return /^(\d+)\r?\n(\/devtools\/browser\/[\w-]+)/.exec(readFileSync(portFile, 'utf8'))
+    } catch {
+      return null // not written yet
+    }
+  }, START_LIMIT_MS, 5)
+  const browser = await connect(`ws://127.0.0.1:${port}${browserPath}`)
 
   return {
     port,
+    /** Titles of the open pages: '' until a page has something loaded, its file name or <title> afterwards */
+    pageTitles() {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('the app did not list its pages')), START_LIMIT_MS)
+        browser.addEventListener('message', function answer({ data }) {
+          const { id, result } = JSON.parse(data)
+          if (id !== 1) return
+          clearTimeout(timer)
+          browser.removeEventListener('message', answer)
+          resolve(result.targetInfos.filter(t => t.type === 'page').map(t => t.title))
+        })
+        browser.send(JSON.stringify({ id: 1, method: 'Target.getTargets' }))
+      })
+    },
     /** One normal quit request, the way the Quit menu item does it; a signal would kill the app outright on Windows */
     async quit() {
       const startedAt = Date.now()
-      browser.send(JSON.stringify({ id: 1, method: 'Browser.close' }))
+      browser.send(JSON.stringify({ id: 2, method: 'Browser.close' }))
       await Promise.race([exited, sleep(QUIT_LIMIT_MS)])
+      const quitMs = Date.now() - startedAt
       assert(ended, `still running ${QUIT_LIMIT_MS} ms after one quit request\n${log}`)
+      await Promise.race([outputClosed, sleep(2000)]) // the last lines can arrive after the exit
       assert(ended.code === 0, `ended with ${JSON.stringify(ended)} instead of exit code 0\n${log}`)
-      return Date.now() - startedAt
+      assert(!LOGGED_FAILURE.test(log), `the app logged a failure\n${log}`)
+      return quitMs
     },
   }
 }
@@ -109,35 +143,48 @@ function writeSession(home, project, id, messages, bytes) {
     timestamp: new Date(Date.UTC(2024, 5, 1, 10, 0, i)).toISOString(),
     message: { role: 'user', content: `message ${i} of ${id} ${'x'.repeat(bytes)}` },
   }))
-  writeFileSync(path.join(dir, `${id}.jsonl`), lines.join('\n'))
+  const file = path.join(dir, `${id}.jsonl`)
+  const content = lines.join('\n')
+  writeFileSync(file, content)
+  return { file, content }
 }
 
-/** Before the page has loaded there is no indexer worker yet, so nothing slows the shutdown down */
-async function quitRightAfterStart() {
-  const { home, db } = makeHome()
-  const app = await start(home)
-  await waitFor('the database file', () => existsSync(db), START_LIMIT_MS, 5)
+/**
+ * The indexer worker starts once the page has loaded. Without one nothing slows the shutdown down, and it is over before
+ * Electron is done with the quit event. Being quick is not enough to get there (the page is already loading by the time
+ * the app answers on the debugging port), so Chromium is told to stop every page process at its start.
+ */
+async function quitBeforeThePageLoads() {
+  const app = await start(makeHome().home, '--wait-for-debugger-children=renderer')
+  await waitFor('the window', async () => (await app.pageTitles()).length > 0)
+  await sleep(HELD_PAGE_MS)
+  const titles = await app.pageTitles()
+  assert(titles.length === 1 && titles[0] === '', `expected one page that has not loaded, got ${JSON.stringify(titles)}: this would not be a quit without a worker`)
   return app.quit()
 }
 
 async function indexWriteAndReopen() {
   const { home, db } = makeHome()
-  writeSession(home, '-keep', 'keep-1', 5, 100)
-  writeSession(home, '-drop', 'drop-1', 200, 10_000)
+  const tag = randomBytes(6).toString('hex')
+  const [keep, drop] = [`-keep-${tag}`, `-drop-${tag}`]
+  const sources = [writeSession(home, keep, 'keep-1', 5, 100), writeSession(home, drop, 'drop-1', 200, 10_000)]
 
   let app = await start(home)
   let page = await openWhenLoaded(app.port)
-  const result = await page.evaluate(`(async () => {
+  const indexed = await page.evaluate(`(async () => {
     await window.api.reindex()
-    const before = (await window.api.getProjects()).map(p => p.id).sort()
+    return (await window.api.getProjects()).map(p => p.id).sort()
+  })()`)
+  // Before anything is written or deleted: this has to be the data made above
+  assert(indexed.join() === [drop, keep].join(), `indexed projects: ${indexed.join() || 'none'}`)
+  const stats = await page.evaluate(`(async () => {
     await window.api.setSessionStarred('keep-1', true)
-    const { applyToken } = await window.api.previewExclusion({ projectId: '-drop', dateFrom: null, dateTo: null })
+    const { applyToken } = await window.api.previewExclusion({ projectId: '${drop}', dateFrom: null, dateTo: null })
     await window.api.applyExclusion(applyToken, 'delete')
     await window.api.compactDatabase()
-    return { before, stats: await window.api.getDatabaseStats() }
+    return window.api.getDatabaseStats()
   })()`)
-  assert(result.before.join() === '-drop,-keep', `indexed projects: ${result.before.join() || 'none'}`)
-  assert(result.stats.freelistPages === 0, `${result.stats.freelistPages} free pages left after compacting`)
+  assert(stats.freelistPages === 0, `${stats.freelistPages} free pages left after compacting`)
   const wal = existsSync(`${db}-wal`) ? statSync(`${db}-wal`).size : 0
   assert(wal === 0, `the WAL still holds ${wal} bytes after compacting`)
   page.close()
@@ -148,11 +195,16 @@ async function indexWriteAndReopen() {
   const kept = await page.evaluate(`(async () => {
     await window.api.reindex()
     const sessions = async id => (await window.api.getSessions(id)).map(s => [s.id, s.starred])
-    return { keep: await sessions('-keep'), drop: await sessions('-drop') }
+    return { keep: await sessions('${keep}'), drop: await sessions('${drop}') }
   })()`)
   assert(JSON.stringify(kept) === JSON.stringify({ keep: [['keep-1', true]], drop: [] }), `after reopening: ${JSON.stringify(kept)}`)
   page.close()
-  return [quitMs, await app.quit()]
+  const quits = [quitMs, await app.quit()]
+  // The app only reads ~/.claude: deleting a conversation from its index must leave the file alone
+  for (const { file, content } of sources) {
+    assert(existsSync(file) && readFileSync(file, 'utf8') === content, `the app removed or changed ${path.basename(file)}`)
+  }
+  return quits
 }
 
 async function openWhenLoaded(port) {
@@ -163,7 +215,7 @@ async function openWhenLoaded(port) {
 
 let failed = false
 try {
-  for (let i = 1; i <= EARLY_QUITS; i++) console.log(`ok  quit right after start, ${i} of ${EARLY_QUITS}: ${await quitRightAfterStart()} ms`)
+  for (let i = 1; i <= EARLY_QUITS; i++) console.log(`ok  quit before the page loads, ${i} of ${EARLY_QUITS}: ${await quitBeforeThePageLoads()} ms`)
   console.log(`ok  index, star, delete, compact, quit, reopen, quit: quits took ${(await indexWriteAndReopen()).join(' and ')} ms`)
 } catch (err) {
   failed = true
