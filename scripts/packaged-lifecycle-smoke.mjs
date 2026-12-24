@@ -138,15 +138,16 @@ function makeHome() {
 function writeSession(home, project, id, messages, bytes) {
   const dir = path.join(home, '.claude', 'projects', project)
   mkdirSync(dir, { recursive: true })
-  const lines = Array.from({ length: messages }, (_, i) => JSON.stringify({
+  const texts = Array.from({ length: messages }, (_, i) => `message ${i} of ${id} ${'x'.repeat(bytes)}`)
+  const lines = texts.map((text, i) => JSON.stringify({
     type: 'user', uuid: `${id}-${i}`, sessionId: id, version: '2.0.1',
     timestamp: new Date(Date.UTC(2024, 5, 1, 10, 0, i)).toISOString(),
-    message: { role: 'user', content: `message ${i} of ${id} ${'x'.repeat(bytes)}` },
+    message: { role: 'user', content: text },
   }))
   const file = path.join(dir, `${id}.jsonl`)
   const content = lines.join('\n')
   writeFileSync(file, content)
-  return { file, content }
+  return { file, content, texts }
 }
 
 /**
@@ -167,20 +168,24 @@ async function indexWriteAndReopen() {
   const { home, db } = makeHome()
   const tag = randomBytes(6).toString('hex')
   const [keep, drop] = [`-keep-${tag}`, `-drop-${tag}`]
-  const sources = [writeSession(home, keep, 'keep-1', 5, 100), writeSession(home, drop, 'drop-1', 200, 10_000)]
+  const kept = writeSession(home, keep, 'keep-1', 5, 100)
+  const dropped = writeSession(home, drop, 'drop-1', 200, 10_000)
 
   let app = await start(home)
   let page = await openWhenLoaded(app.port)
-  const indexed = await page.evaluate(`(async () => {
-    await window.api.reindex()
-    return (await window.api.getProjects()).map(p => p.id).sort()
+  await waitForSession(page, keep, 'keep-1')
+  await waitForSession(page, drop, 'drop-1')
+  const { projects, preview } = await page.evaluate(`(async () => {
+    await window.api.reindex() // joins the round that is still running
+    const projects = (await window.api.getProjects()).map(p => p.id).sort()
+    return { projects, preview: await window.api.previewExclusion({ projectId: '${drop}', dateFrom: null, dateTo: null }) }
   })()`)
-  // Before anything is written or deleted: this has to be the data made above
-  assert(indexed.join() === [drop, keep].join(), `indexed projects: ${indexed.join() || 'none'}`)
+  // Before anything is written or deleted: this has to be the data made above, and all of it
+  assert(projects.join() === [drop, keep].join(), `indexed projects: ${projects.join() || 'none'}`)
+  assert(preview.sessionCount === 1 && preview.messageCount === 200, `about to delete ${preview.sessionCount} sessions, ${preview.messageCount} messages`)
   const stats = await page.evaluate(`(async () => {
     await window.api.setSessionStarred('keep-1', true)
-    const { applyToken } = await window.api.previewExclusion({ projectId: '${drop}', dateFrom: null, dateTo: null })
-    await window.api.applyExclusion(applyToken, 'delete')
+    await window.api.applyExclusion('${preview.applyToken}', 'delete')
     await window.api.compactDatabase()
     return window.api.getDatabaseStats()
   })()`)
@@ -190,26 +195,36 @@ async function indexWriteAndReopen() {
   page.close()
   const quitMs = await app.quit()
 
+  const added = writeSession(home, keep, 'keep-2', 3, 100)
   app = await start(home)
   page = await openWhenLoaded(app.port)
-  const kept = await page.evaluate(`(async () => {
+  await waitForSession(page, keep, 'keep-2')
+  const reopened = await page.evaluate(`(async () => {
     await window.api.reindex()
-    const sessions = async id => (await window.api.getSessions(id)).map(s => [s.id, s.starred])
-    return { keep: await sessions('${keep}'), drop: await sessions('${drop}') }
+    const sessions = async id => (await window.api.getSessions(id)).map(s => [s.id, s.starred]).sort()
+    const texts = async id => (await window.api.loadSession(id)).map(m => m.contentText)
+    return { keep: await sessions('${keep}'), drop: await sessions('${drop}'), keptTexts: await texts('keep-1'), droppedTexts: await texts('drop-1') }
   })()`)
-  assert(JSON.stringify(kept) === JSON.stringify({ keep: [['keep-1', true]], drop: [] }), `after reopening: ${JSON.stringify(kept)}`)
+  const expected = { keep: [['keep-1', true], ['keep-2', false]], drop: [], keptTexts: kept.texts, droppedTexts: [] }
+  assert(JSON.stringify(reopened) === JSON.stringify(expected), `after reopening: ${JSON.stringify(reopened).slice(0, 2000)}`)
   page.close()
   const quits = [quitMs, await app.quit()]
   // The app only reads ~/.claude: deleting a conversation from its index must leave the file alone
-  for (const { file, content } of sources) {
+  for (const { file, content } of [kept, dropped, added]) {
     assert(existsSync(file) && readFileSync(file, 'utf8') === content, `the app removed or changed ${path.basename(file)}`)
   }
   return quits
 }
 
+/** The app indexes by itself once the page has loaded. Asking for it here would hide that it does not */
+function waitForSession(page, project, id) {
+  return waitFor(`the app to index ${id} on its own`, () => page.evaluate(`window.api.getSessions('${project}').then(all => all.some(s => s.id === '${id}'))`))
+}
+
 async function openWhenLoaded(port) {
   const page = await waitFor('the page', () => openPageSocket({ port, expectUrlPrefix: 'file://', timeoutMs: START_LIMIT_MS }).catch(() => null))
-  await waitFor('the preload API', () => page.evaluate('Boolean(window.api) && document.readyState === "complete"'))
+  // <main>: the preload API is there even when the page's own script failed and the window stayed blank
+  await waitFor('the interface', () => page.evaluate('Boolean(window.api && document.querySelector("#root main"))'))
   return page
 }
 
