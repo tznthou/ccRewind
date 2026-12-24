@@ -71,6 +71,8 @@ app.on('will-quit', (event) => {
     console.error('Failed to shut down cleanly:', err)
   }).finally(() => {
     writer = null // 下面會再發一次 will-quit，這次放行，讓 Electron 照正常流程結束
-    app.quit()
+    // 沒有 worker 時 stop() 立刻完成，上面整串會在這次 will-quit 返回之前就跑完。那時 Electron 還在處理這次結束，
+    // app.quit() 會被忽略，接著這次又被 preventDefault 取消，app 就關到一半留在那裡。所以等事件返回後才呼叫。
+    setImmediate(() => app.quit())
   })
 })

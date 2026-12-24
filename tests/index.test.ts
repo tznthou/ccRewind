@@ -155,6 +155,24 @@ describe('index.ts start-up wiring', () => {
   })
 })
 
+// 還沒有 worker 時（頁面載入前就結束、worker 當掉後沒有新的要求）stop() 立刻完成
+describe('index.ts quitting without a worker', () => {
+  it('calls app.quit() only after the will-quit event has returned, and only once', async () => {
+    vi.resetModules()
+    vi.clearAllMocks()
+    for (const key of Object.keys(h.handlers)) delete h.handlers[key]
+    await import('../src/main/index')
+    await h.ready
+    h.handlers['will-quit'][0]({ preventDefault: vi.fn() })
+    // Electron 會在事件返回前跑完所有 microtask，這期間呼叫 app.quit() 會被忽略
+    for (let i = 0; i < 100; i++) await Promise.resolve()
+    expect(app.quit).not.toHaveBeenCalled()
+    await vi.waitFor(() => expect(app.quit).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(app.quit).toHaveBeenCalledTimes(1)
+  })
+})
+
 // 結束只會發生一次，所以另外載入一次 index.ts
 describe('index.ts quitting when something fails', () => {
   it.each(['stopping the worker', 'closing the database'])('%s fails: logs it and still quits', async (failure) => {
