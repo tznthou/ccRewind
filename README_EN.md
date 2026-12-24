@@ -317,6 +317,9 @@ ccRewind/
 │   │   ├── parser.ts          # JSONL parser
 │   │   ├── database.ts        # SQLite + FTS5 management (incl. sessions_fts)
 │   │   ├── indexer.ts         # Incremental indexer
+│   │   ├── indexerWorker.ts   # Worker thread: indexing and every database write after startup
+│   │   ├── indexerClient.ts   # Main-process interface to the worker
+│   │   ├── databaseVacuum.ts  # Child process that runs VACUUM
 │   │   ├── summarizer.ts      # Session auto-summary (heuristic)
 │   │   ├── task-parser.ts     # Tasks JSON parser (~/.claude/tasks/)
 │   │   ├── exporter.ts        # Markdown export

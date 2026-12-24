@@ -57,6 +57,7 @@ graph TB
 | Parser | 解析 JSONL 逐行，將 content block 結構化為 Message 物件 | — |
 | Database | SQLite 連線管理、schema 建立、CRUD 操作、FTS5 搜尋查詢 | better-sqlite3 |
 | Indexer | 首次 / 增量索引調度，進度回報 | Scanner, Parser, Database |
+| Indexer Worker | 在 worker 執行緒用自己的 DB 連線執行 Indexer，以及啟動後的所有寫入（星號、排除規則、壓縮）；VACUUM 再交給子程序。主程序的連線在啟動後只讀 | Indexer, Database |
 | Exporter | 將 session 資料轉換為 Markdown 字串，處理 tool 摺疊 | Database |
 | IPC Handlers | 註冊所有 main ↔ renderer 的 IPC channel | 所有 main 模組 |
 | Sidebar | 專案清單 + Session 清單 UI，虛擬捲動 | — |

@@ -317,6 +317,9 @@ ccRewind/
 │   │   ├── parser.ts          # JSONL 解析器
 │   │   ├── database.ts        # SQLite + FTS5 管理（含 sessions_fts + session_files + 統計查詢 + Jaccard）
 │   │   ├── indexer.ts         # 增量索引器
+│   │   ├── indexerWorker.ts   # worker 執行緒：索引與啟動後的所有資料庫寫入
+│   │   ├── indexerClient.ts   # 主程序呼叫 worker 的介面
+│   │   ├── databaseVacuum.ts  # 執行 VACUUM 的子程序
 │   │   ├── summarizer.ts      # 結構化摘要引擎（意圖提取 + outcome 推斷 + 多信號標籤 + session_files）
 │   │   ├── task-parser.ts     # Tasks JSON 解析器（~/.claude/tasks/）
 │   │   ├── exporter.ts        # Markdown 匯出
