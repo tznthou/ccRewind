@@ -53,6 +53,18 @@ const KNOWN_MESSAGE_TYPES = new Set([
  */
 const SKIPPED_RECORD_TYPES = new Set(['api-request', 'api-request-blob', 'api-request-shape'])
 
+// JSONL 欄位的長度上限：JSONL 是外部輸入，超過就當成沒有值（null），不截斷
+/** uuid、requestId、bridgeSessionId */
+const MAX_ID_LENGTH = 128
+/** system 訊息的 subtype（種類名稱，不是 id） */
+const MAX_SUBTYPE_LENGTH = 128
+/** Claude Code 版本字串 */
+const MAX_VERSION_LENGTH = 32
+/** attribution* 的 skill、plugin、MCP、agent 名稱 */
+const MAX_ATTRIBUTION_LENGTH = 512
+/** 被編輯的檔案路徑、frame-link 的網址 */
+const MAX_PATH_OR_URL_LENGTH = 4096
+
 /** 移除系統注入的 XML 標籤，保留使用者原始文字。白名單制，不認識的標籤不動 */
 export function stripSystemXml(text: string): string {
   return text.replace(STRIP_RE, '').replace(UNWRAP_RE, (_, _tag: string, content: string) => content).trim()
@@ -207,14 +219,14 @@ export function parseLine(line: string): ParsedLine | null {
   if (SKIPPED_RECORD_TYPES.has(type)) return null
   const parseFailed = !KNOWN_MESSAGE_TYPES.has(type)
   const rawUuid = typeof obj.uuid === 'string' ? obj.uuid.trim() : null
-  const uuid = rawUuid && rawUuid.length <= 128 ? rawUuid : null
+  const uuid = rawUuid && rawUuid.length <= MAX_ID_LENGTH ? rawUuid : null
   const parentUuid = typeof obj.parentUuid === 'string' ? obj.parentUuid : null
   const sessionId = typeof obj.sessionId === 'string' ? obj.sessionId : null
   const timestamp = typeof obj.timestamp === 'string' ? obj.timestamp : null
   const rawRequestId = typeof obj.requestId === 'string' ? obj.requestId : null
-  const requestId = rawRequestId && rawRequestId.length <= 128 ? rawRequestId : null
+  const requestId = rawRequestId && rawRequestId.length <= MAX_ID_LENGTH ? rawRequestId : null
   const rawVersion = typeof obj.version === 'string' ? obj.version : null
-  const version = rawVersion && rawVersion.length <= 32 ? rawVersion : null
+  const version = rawVersion && rawVersion.length <= MAX_VERSION_LENGTH ? rawVersion : null
   const isCompactSummary = obj.isCompactSummary === true
   const isSidechain = obj.isSidechain === true
 
@@ -266,18 +278,18 @@ export function parseLine(line: string): ParsedLine | null {
   }
 
   // Attribution（頂層欄位，非 message 內；length cap 對齊 uuid/requestId guard）
-  const attributionSkill = typeof obj.attributionSkill === 'string' && obj.attributionSkill.length <= 512 ? obj.attributionSkill : null
-  const attributionPlugin = typeof obj.attributionPlugin === 'string' && obj.attributionPlugin.length <= 512 ? obj.attributionPlugin : null
-  const attributionMcpServer = typeof obj.attributionMcpServer === 'string' && obj.attributionMcpServer.length <= 512 ? obj.attributionMcpServer : null
-  const attributionMcpTool = typeof obj.attributionMcpTool === 'string' && obj.attributionMcpTool.length <= 512 ? obj.attributionMcpTool : null
-  const attributionAgent = typeof obj.attributionAgent === 'string' && obj.attributionAgent.length <= 512 ? obj.attributionAgent : null
+  const attributionSkill = typeof obj.attributionSkill === 'string' && obj.attributionSkill.length <= MAX_ATTRIBUTION_LENGTH ? obj.attributionSkill : null
+  const attributionPlugin = typeof obj.attributionPlugin === 'string' && obj.attributionPlugin.length <= MAX_ATTRIBUTION_LENGTH ? obj.attributionPlugin : null
+  const attributionMcpServer = typeof obj.attributionMcpServer === 'string' && obj.attributionMcpServer.length <= MAX_ATTRIBUTION_LENGTH ? obj.attributionMcpServer : null
+  const attributionMcpTool = typeof obj.attributionMcpTool === 'string' && obj.attributionMcpTool.length <= MAX_ATTRIBUTION_LENGTH ? obj.attributionMcpTool : null
+  const attributionAgent = typeof obj.attributionAgent === 'string' && obj.attributionAgent.length <= MAX_ATTRIBUTION_LENGTH ? obj.attributionAgent : null
 
   // System subtype + API error
   let systemSubtype: string | null = null
   let apiErrorStatus: number | null = null
   if (type === 'system') {
     const rawSubtype = typeof obj.subtype === 'string' ? obj.subtype : null
-    systemSubtype = rawSubtype && rawSubtype.length <= 128 ? rawSubtype : null
+    systemSubtype = rawSubtype && rawSubtype.length <= MAX_SUBTYPE_LENGTH ? rawSubtype : null
     if (systemSubtype === 'api_error') {
       const err = obj.error as Record<string, unknown> | undefined
       if (err && typeof err === 'object') {
@@ -292,7 +304,7 @@ export function parseLine(line: string): ParsedLine | null {
     const att = obj.attachment as Record<string, unknown> | undefined
     if (att && typeof att === 'object' && att.type === 'edited_text_file') {
       const rawPath = typeof att.filename === 'string' ? att.filename : null
-      editedFilePath = rawPath && rawPath.length <= 4096 ? rawPath : null
+      editedFilePath = rawPath && rawPath.length <= MAX_PATH_OR_URL_LENGTH ? rawPath : null
     }
   }
 
@@ -300,7 +312,7 @@ export function parseLine(line: string): ParsedLine | null {
   let frameUrl: string | null = null
   if (type === 'frame-link') {
     const rawUrl = typeof obj.frameUrl === 'string' ? obj.frameUrl : null
-    frameUrl = rawUrl && rawUrl.length <= 4096 ? rawUrl : null
+    frameUrl = rawUrl && rawUrl.length <= MAX_PATH_OR_URL_LENGTH ? rawUrl : null
   }
 
   // Bridge-session: remote-control 連線的橋接 id，可還原出 claude.ai 上的對話網址。
@@ -309,7 +321,7 @@ export function parseLine(line: string): ParsedLine | null {
   let bridgeSessionId: string | null = null
   if (type === 'bridge-session') {
     const rawId = typeof obj.bridgeSessionId === 'string' ? obj.bridgeSessionId : null
-    bridgeSessionId = rawId && rawId.length <= 128 ? rawId : null
+    bridgeSessionId = rawId && rawId.length <= MAX_ID_LENGTH ? rawId : null
   }
 
   return {
