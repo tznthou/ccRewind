@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { readFile, stat } from 'node:fs/promises'
-import type { ExclusionRule, IndexerProgress, IndexerStatus, ParsedLine, ParsedSession, ScannedTask, ParsedTaskContent } from '../shared/types'
+import type { ExclusionRule, IndexerProgress, ParsedLine, ParsedSession, ScannedTask, ParsedTaskContent } from '../shared/types'
 import { localDateOf } from '../shared/localDate'
 import type { Database, MessageInput } from './database'
 import { scanProjects, scanSubagents, scanTasks, DEFAULT_BASE_DIR, DEFAULT_TASKS_BASE_DIR } from './scanner'
@@ -305,6 +305,145 @@ export function markAbandonedBranches(lines: ParsedLine[]): ParsedLine[] {
   )
 }
 
+/** phase 2 排進佇列、等著（重新）索引的 session */
+interface SessionToIndex {
+  filePath: string
+  fileSize: number
+  fileMtime: string
+  sessionId: string
+  projectId: string
+  projectDisplayName: string
+}
+
+/**
+ * phase 3 的寫入：UUID 去重、摘要、規則重評、寫入，全部在同一個 IMMEDIATE transaction 裡。
+ * 中間不能有縫：owner 若在去重之後被刪，這裡丟掉的 replay entries 就兩邊都沒有了；規則若在重評之後才加，
+ * 剛被排除的 session 會被寫回去。fn 是同步的，所以這段之間也不能加 await。
+ */
+function writeSession(
+  db: Database,
+  s: SessionToIndex,
+  parsed: ParsedSession,
+  markedLines: ParsedLine[],
+  wasInDb: boolean,
+): 'written' | 'replay-only' | 'excluded' {
+  return db.runTransaction(() => {
+    // 這輪開始時在 DB、現在不在：使用者中途刪掉的，不論檔案現在的內容還符不符合規則
+    if (wasInDb && !db.hasSession(s.sessionId)) return 'excluded'
+
+    // UUID 去重：過濾掉其他 session 已索引的 replay entries（排除自身，避免 re-index 時自己匹配自己）
+    const uuids = markedLines.filter(m => m.uuid).map(m => m.uuid!)
+    const existingUuids = uuids.length > 0 ? db.getExistingUuids(uuids, s.sessionId) : new Set<string>()
+    const messages = markedLines.filter(m => !(m.uuid && existingUuids.has(m.uuid)))
+
+    // 純 replay session（所有 messages 都被去重）→ 跳過，不寫入 DB。
+    // 不計入 skipped：那個數字在 UI 上的文案是「解析失敗的 session…已跳過」，而這裡
+    // 一個位元組都沒丟——內容就在去重時匹配到的那個 session 裡。resume 過的 session
+    // 每輪都會走這條，計進去等於把常態當成災情。改為整輪結束後彙總一行 log。
+    if (messages.length === 0 && parsed.messages.length > 0) return 'replay-only'
+
+    // 去重後的時間範圍
+    let startedAt = parsed.startedAt
+    let endedAt = parsed.endedAt
+    if (existingUuids.size > 0 && messages.length > 0) {
+      const timestamps = messages.filter(m => m.timestamp).map(m => m.timestamp!)
+      if (timestamps.length > 0) {
+        startedAt = timestamps.reduce((a, b) => a < b ? a : b)
+        endedAt = timestamps.reduce((a, b) => a > b ? a : b)
+      }
+    }
+
+    // 用去重後的 messages 產生 session 摘要 + session_files
+    const { summary, sessionFiles } = summarizeSession(messages, startedAt, endedAt)
+
+    // 寫入前再問一次規則。phase 2 的判斷代表「開始跑的時候」的意圖，而這個迴圈對大庫
+    // 是分鐘級的：使用者能在途中任何一個 await 按下排除，applyExclusion 刪完就回、UI 顯示
+    // 成功，然後這裡把整個 session 寫回去。而且不會自癒——下一
+    // 輪 mtime 沒變就不再進佇列，它從此逃過所有規則。已完整索引的 session 在 phase 2
+    // 本來就不做這個檢查（那時的分工是交給 applyExclusion 硬刪），race 一旦發生就沒有
+    // 第二道防線。用手上已解出的 startedAt，不重讀檔案；它也正是 buildExclusionWhere
+    // 比對的那個欄位，比 phase 2 的 readFirstTimestamp 更貼近 SQL 端的判準。
+    //
+    // rule-only 規則在這裡一樣只管它建立當下不在 DB 裡的 session（rulesGoverning）。少了這層，
+    // 被保留的 session 一重新索引就被擋在這裡：內容停在建規則那一刻、mtime 不更新所以每輪重跑，
+    // 而且它進了 excludedSessionIds，phase 4 會跳過它的 subagent，封存再把它們當成磁碟上消失。
+    //
+    // 規則判過卻沒刪的也不擋（coveredWhileIndexed）：這一刻已完整索引在 DB，DB 那份本來就被同樣的規則涵蓋。
+    // 擋下它們不會讓它們離開 DB，只會落入上面那串後果。中途被 applyExclusion 刪掉的這一刻已不在 DB、
+    // summary_version 是 NULL 的不算已完整索引、內容變化才被帶進範圍的，都照樣擋。
+    const covering = rulesGoverning(db, db.getExclusionRules(), s.sessionId)
+      .filter(r => matchesExclusionRule(s.projectId, startedAt, r))
+    if (covering.length > 0 && !coveredWhileIndexed(db, s.sessionId, startedAt, covering)) return 'excluded'
+
+    // DB 寫入 — 失敗向上拋出（不應靜默）
+    db.indexSession({
+      sessionId: s.sessionId,
+      projectId: s.projectId,
+      projectDisplayName: s.projectDisplayName,
+      title: parsed.title,
+      messageCount: messages.length,
+      filePath: s.filePath,
+      fileSize: s.fileSize,
+      fileMtime: s.fileMtime,
+      startedAt,
+      endedAt,
+      summaryText: summary.summaryText,
+      intentText: summary.intentText || null,
+      outcomeStatus: summary.outcomeStatus,
+      outcomeSignals: JSON.stringify(summary.outcomeSignals),
+      durationSeconds: summary.durationSeconds,
+      activeDurationSeconds: summary.activeDurationSeconds,
+      summaryVersion: summary.summaryVersion,
+      tags: summary.tags,
+      filesTouched: summary.filesTouched,
+      toolsUsed: summary.toolsUsed,
+      sessionFiles,
+      messages: toMessageInputs(messages),
+    })
+    return 'written'
+  })
+}
+
+/**
+ * phase 4 補寫 metadata-only parent（為什麼要補見呼叫端）。規則在寫入的同一個 transaction 裡重讀：
+ * 判斷要不要讀檔案、讀檔案都在 await 之間，拿先前的規則判斷，剛加的規則會漏掉。
+ * 有規則才讀檔案的第一個時間戳；讀檔不能在 transaction 裡，所以第一趟只回報「需要」，讀完再走一趟。
+ */
+async function restoreMetadataParent(
+  db: Database,
+  session: SessionToIndex,
+  summaryVersion: number | null,
+): Promise<'present' | 'excluded' | 'restored'> {
+  let firstTimestamp: string | null | undefined
+  for (;;) {
+    const outcome = db.runTransaction(() => {
+      if (db.hasSession(session.sessionId)) return 'present'
+      const rules = rulesGoverning(db, db.getExclusionRules(), session.sessionId)
+      if (rules.length > 0) {
+        if (firstTimestamp === undefined) return 'needs-timestamp'
+        if (matchesAnyRule(rules, session.projectId, firstTimestamp)) return 'excluded'
+      }
+      db.indexSession({
+        sessionId: session.sessionId,
+        projectId: session.projectId,
+        projectDisplayName: session.projectDisplayName,
+        title: null,
+        messageCount: 0,
+        filePath: session.filePath,
+        fileSize: session.fileSize,
+        fileMtime: session.fileMtime,
+        startedAt: null,
+        endedAt: null,
+        summaryVersion,
+        messages: [],
+      })
+      return 'restored'
+    })
+    if (outcome !== 'needs-timestamp') return outcome
+    firstTimestamp = await readFirstTimestamp(session.filePath)
+  }
+}
+
 /**
  * 目錄存在。stat 失敗一律回 false——呼叫端用它決定要不要封存，猜錯的代價不對等，
  * 所以拿不準時一律當作「不在」而少做。（存在但讀不到的情況由 scanner 的
@@ -351,16 +490,11 @@ export async function runIndexer(
   }
 
   // 2. DIFFING — 批次取得所有已索引 mtime，避免 N+1 query
-  interface SessionToIndex {
-    filePath: string
-    fileSize: number
-    fileMtime: string
-    sessionId: string
-    projectId: string
-    projectDisplayName: string
-  }
-
   const existingMtimes = db.getAllSessionMtimes()
+  // 這輪裡確實在 DB 出現過的 session。之後發現它不在了，就是使用者中途排除刪掉的（執行期間只有 applyExclusion
+  // 會刪 session），不能補回來。只靠重評規則判斷不出來：規則比的是 DB 裡去重後的 started_at，重讀檔案拿到的是
+  // 檔案第一個時間戳，resume 的 session 兩者不同。
+  const seenInDb = new Set<string>(existingMtimes.keys())
   const sessionsToIndex: SessionToIndex[] = []
   const scannedSessionIds = new Set<string>()
 
@@ -464,82 +598,15 @@ export async function runIndexer(
     // 若先去重會抽掉分支鏈中的中繼 entry，讓真正延續的分支被誤判成深度驟降的棄用分支。
     const markedLines = markAbandonedBranches(dedupedLines)
 
-    // UUID 去重：過濾掉其他 session 已索引的 replay entries（排除自身，避免 re-index 時自己匹配自己）
-    const uuids = markedLines.filter(m => m.uuid).map(m => m.uuid!)
-    const existingUuids = uuids.length > 0 ? db.getExistingUuids(uuids, s.sessionId) : new Set<string>()
-    const messages = markedLines.filter(m => !(m.uuid && existingUuids.has(m.uuid)))
-
-    // 純 replay session（所有 messages 都被去重）→ 跳過，不寫入 DB。
-    // 不計入 skipped：那個數字在 UI 上的文案是「解析失敗的 session…已跳過」，而這裡
-    // 一個位元組都沒丟——內容就在去重時匹配到的那個 session 裡。resume 過的 session
-    // 每輪都會走這條，計進去等於把常態當成災情。改為整輪結束後彙總一行 log。
-    if (messages.length === 0 && parsed.messages.length > 0) {
+    const outcome = writeSession(db, s, parsed, markedLines, existingMtimes.has(s.sessionId))
+    if (outcome === 'replay-only') {
       replayOnlySessionCount++
-      continue
-    }
-
-    // 去重後的時間範圍
-    let startedAt = parsed.startedAt
-    let endedAt = parsed.endedAt
-    if (existingUuids.size > 0 && messages.length > 0) {
-      const timestamps = messages.filter(m => m.timestamp).map(m => m.timestamp!)
-      if (timestamps.length > 0) {
-        startedAt = timestamps.reduce((a, b) => a < b ? a : b)
-        endedAt = timestamps.reduce((a, b) => a > b ? a : b)
-      }
-    }
-
-    // 用去重後的 messages 產生 session 摘要 + session_files
-    const { summary, sessionFiles } = summarizeSession(messages, startedAt, endedAt)
-
-    // 寫入前再問一次規則。phase 2 的判斷代表「開始跑的時候」的意圖，而這個迴圈對大庫
-    // 是分鐘級的：storage:apply 沒有跟索引協調，使用者中途按下排除時 applyExclusion
-    // 會同步刪完就回、UI 顯示成功，然後這裡把整個 session 寫回去。而且不會自癒——下一
-    // 輪 mtime 沒變就不再進佇列，它從此逃過所有規則。已完整索引的 session 在 phase 2
-    // 本來就不做這個檢查（那時的分工是交給 applyExclusion 硬刪），race 一旦發生就沒有
-    // 第二道防線。用手上已解出的 startedAt，不重讀檔案；它也正是 buildExclusionWhere
-    // 比對的那個欄位，比 phase 2 的 readFirstTimestamp 更貼近 SQL 端的判準。
-    //
-    // rule-only 規則在這裡一樣只管它建立當下不在 DB 裡的 session（rulesGoverning）。少了這層，
-    // 被保留的 session 一重新索引就被擋在這裡：內容停在建規則那一刻、mtime 不更新所以每輪重跑，
-    // 而且它進了 excludedSessionIds，phase 4 會跳過它的 subagent，封存再把它們當成磁碟上消失。
-    //
-    // 規則判過卻沒刪的也不擋（coveredWhileIndexed）：這一刻已完整索引在 DB，DB 那份本來就被同樣的規則涵蓋。
-    // 擋下它們不會讓它們離開 DB，只會落入上面那串後果。中途被 applyExclusion 刪掉的這一刻已不在 DB、
-    // summary_version 是 NULL 的不算已完整索引、內容變化才被帶進範圍的，都照樣擋。
-    const covering = rulesGoverning(db, db.getExclusionRules(), s.sessionId)
-      .filter(r => matchesExclusionRule(s.projectId, startedAt, r))
-    if (covering.length > 0 && !coveredWhileIndexed(db, s.sessionId, startedAt, covering)) {
+    } else if (outcome === 'excluded') {
       excludedSessionIds.add(s.sessionId)
       console.warn(`[indexer] session ${logSafe(s.sessionId)} was excluded while this run was in progress; not writing it back`)
-      continue
+    } else {
+      seenInDb.add(s.sessionId)
     }
-
-    // DB 寫入 — 失敗向上拋出（不應靜默）
-    db.indexSession({
-      sessionId: s.sessionId,
-      projectId: s.projectId,
-      projectDisplayName: s.projectDisplayName,
-      title: parsed.title,
-      messageCount: messages.length,
-      filePath: s.filePath,
-      fileSize: s.fileSize,
-      fileMtime: s.fileMtime,
-      startedAt,
-      endedAt,
-      summaryText: summary.summaryText,
-      intentText: summary.intentText || null,
-      outcomeStatus: summary.outcomeStatus,
-      outcomeSignals: JSON.stringify(summary.outcomeSignals),
-      durationSeconds: summary.durationSeconds,
-      activeDurationSeconds: summary.activeDurationSeconds,
-      summaryVersion: summary.summaryVersion,
-      tags: summary.tags,
-      filesTouched: summary.filesTouched,
-      toolsUsed: summary.toolsUsed,
-      sessionFiles,
-      messages: toMessageInputs(messages),
-    })
   }
 
   if (replayOnlySessionCount > 0) {
@@ -550,10 +617,6 @@ export async function runIndexer(
   const existingSubMtimes = db.getAllSubagentMtimes()
   const scannedSubagentIds = new Set<string>()
   let subagentScanFailed = false
-  // 重讀而非沿用 phase 2 的 exclusionRules：大庫跑完 phase 3 是分鐘級的事，這中間
-  // 使用者可能新增了規則、或按下 applyExclusion 把某個 parent 硬刪掉。下面補寫
-  // metadata parent 時要用得到當下的規則，拿舊快照判斷等於看著過期的意圖做事。
-  const freshExclusionRules = db.getExclusionRules()
   for (const project of projects) {
     for (const session of project.sessions) {
       // 使用者用 exclusion rule 主動排除掉的 session，連它的 subagent 都不該進 DB，
@@ -594,29 +657,27 @@ export async function runIndexer(
         // 成空、主檔 parse 失敗）是該救的；parent 剛被 applyExclusion 硬刪掉則是使用者
         // 主動要它消失，補寫等於把刪掉的東西接回來。phase 2 的 excludedSessionIds 蓋不到
         // 後者——那時 session 還在表裡，走的是 existing 分支，從來沒進過那個集合。
-        // 所以這裡就地重評一次規則，讓「使用者不要」贏過「補寫救資料」。
-        if (await isExcludedByRules(rulesGoverning(db, freshExclusionRules, session.sessionId), project.projectId, session.filePath)) {
+        // 這輪在 DB 出現過（seenInDb）的就是後者；從沒進過表的再重評一次規則（restoreMetadataParent），
+        // 讓「使用者不要」贏過「補寫救資料」。
+        if (seenInDb.has(session.sessionId)) {
+          console.warn(`[indexer] session ${logSafe(session.sessionId)} was deleted while this run was in progress; not restoring it (its ${subagents.length} subagent(s) stay out too)`)
+          continue
+        }
+        // 讀失敗的留 null 讓 summaryStale 下一輪把它重新排回佇列：權限閃斷、掛載點
+        // 掉線都會自己恢復，標成當前版本等於凍結它，mtime 不變就再也不會重試。
+        // 純 replay 反過來——它沒有自己的訊息可讀，每輪重試只是白跑一趟。
+        const outcome = await restoreMetadataParent(
+          db,
+          { ...session, projectId: project.projectId, projectDisplayName: project.displayName },
+          parseFailedSessions.has(session.sessionId) ? null : SUMMARY_VERSION,
+        )
+        if (outcome === 'excluded') {
           console.warn(`[indexer] session ${logSafe(session.sessionId)} matches an exclusion rule; not restoring it as a metadata-only parent (its ${subagents.length} subagent(s) stay out too)`)
           continue
         }
-        db.indexSession({
-          sessionId: session.sessionId,
-          projectId: project.projectId,
-          projectDisplayName: project.displayName,
-          title: null,
-          messageCount: 0,
-          filePath: session.filePath,
-          fileSize: session.fileSize,
-          fileMtime: session.fileMtime,
-          startedAt: null,
-          endedAt: null,
-          // 讀失敗的留 null 讓 summaryStale 下一輪把它重新排回佇列：權限閃斷、掛載點
-          // 掉線都會自己恢復，標成當前版本等於凍結它，mtime 不變就再也不會重試。
-          // 純 replay 反過來——它沒有自己的訊息可讀，每輪重試只是白跑一趟。
-          summaryVersion: parseFailedSessions.has(session.sessionId) ? null : SUMMARY_VERSION,
-          messages: [],
-        })
-        console.warn(`[indexer] session ${logSafe(session.sessionId)} has no messages of its own; stored as a metadata-only parent so its ${subagents.length} subagent(s) survive`)
+        if (outcome === 'restored') {
+          console.warn(`[indexer] session ${logSafe(session.sessionId)} has no messages of its own; stored as a metadata-only parent so its ${subagents.length} subagent(s) survive`)
+        }
       }
 
       for (const sub of subagents) {
@@ -637,8 +698,10 @@ export async function runIndexer(
           continue
         }
 
-        // 在單一 transaction 中寫入 metadata + content，避免不一致
-        db.runTransaction(() => {
+        // 在單一 transaction 中寫入 metadata + content，避免不一致。parent 也在裡面再確認一次：解析期間它可能
+        // 剛被排除刪掉，照寫會撞外鍵、中斷整輪
+        const stored = db.runTransaction(() => {
+          if (!db.hasSession(sub.parentSessionId)) return false
           db.indexSubagentSession({
             id: sub.subagentId,
             parentSessionId: sub.parentSessionId,
@@ -664,7 +727,12 @@ export async function runIndexer(
             endedAt: parsed.endedAt,
             messages: toMessageInputs(deduplicateTokensByRequestId(parsed.messages)),
           })
+          return true
         })
+        if (!stored) {
+          console.warn(`[indexer] subagent ${logSafe(sub.subagentId)} not indexed: its parent ${logSafe(sub.parentSessionId)} was deleted while this run was in progress (its other subagents stay out too)`)
+          break
+        }
       }
     }
   }
@@ -771,7 +839,9 @@ async function runTaskScanning(
 
       if (toUpsert.length === 0) continue
 
-      db.runTransaction(() => {
+      const stored = db.runTransaction(() => {
+        // 讀 task 檔期間 session 可能剛被排除刪掉，寫入前再確認一次（沒有 FK 會擋）
+        if (!db.hasSession(session.sessionId)) return false
         for (const { scanned, content } of toUpsert) {
           db.indexSessionTask({
             sessionId: scanned.sessionId,
@@ -787,49 +857,13 @@ async function runTaskScanning(
             fileMtime: scanned.fileMtime,
           })
         }
+        return true
       })
+      if (!stored) {
+        console.warn(`[indexer] tasks of session ${logSafe(session.sessionId)} not indexed: the session was deleted while this run was in progress`)
+      }
     }
   }
 
   return skipped
-}
-
-// ── Indexer runner（in-flight 合併 + lastIndexedAt 追蹤） ──
-// focus auto-trigger 與手動 sync now 共用此入口；in-flight 期間並發呼叫
-// 直接拿到同一個 Promise，runIndexer 不會重複跑。
-
-let inFlight: Promise<void> | null = null
-let lastIndexedAt: string | null = null
-
-/** 取得最近一次成功索引的 ISO timestamp（done 時才有值，啟動到首次完成前為 null）*/
-export function getLastIndexedAt(): string | null {
-  return lastIndexedAt
-}
-
-/**
- * 觸發索引（in-flight 合併）。已在跑就 return 同一 Promise。
- * 完成時把 IndexerProgress 補成 IndexerStatus（done 時帶 lastIndexedAt）後給 caller。
- */
-export async function triggerIndexer(
-  db: Database,
-  onStatus?: (status: IndexerStatus) => void,
-  baseDir?: string,
-): Promise<void> {
-  if (inFlight) return inFlight
-  inFlight = (async () => {
-    try {
-      await runIndexer(db, (progress) => {
-        if (progress.phase === 'done') {
-          lastIndexedAt = new Date().toISOString()
-        }
-        onStatus?.({
-          ...progress,
-          lastIndexedAt: progress.phase === 'done' ? lastIndexedAt : null,
-        })
-      }, baseDir)
-    } finally {
-      inFlight = null
-    }
-  })()
-  return inFlight
 }

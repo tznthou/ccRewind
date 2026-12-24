@@ -1,7 +1,7 @@
 import BetterSqlite3 from 'better-sqlite3'
 import { mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
-import type { Project, SessionMeta, Message, MessageContext, SearchPage, SearchOptions, SessionSearchPage, SessionTokenStats, SessionFile, FileOperation, OutcomeStatus, DailyUsage, ProjectStats, DistributionItem, WorkPatterns, DailyEfficiency, WasteSession, ProjectHealth, RelatedSession, FileHistoryEntry, SubagentSession, SessionTask, ExclusionRule, ExclusionRuleInput, ExclusionMode, ExclusionPreview, StorageStats, ProjectBreakdown, InactiveSession, DatabaseMaintenanceStats, CompactResult } from '../shared/types'
+import type { Project, SessionMeta, Message, MessageContext, SearchPage, SearchOptions, SessionSearchPage, SessionTokenStats, SessionFile, FileOperation, OutcomeStatus, DailyUsage, ProjectStats, DistributionItem, WorkPatterns, DailyEfficiency, WasteSession, ProjectHealth, RelatedSession, FileHistoryEntry, SubagentSession, SessionTask, ExclusionRule, ExclusionRuleInput, ExclusionMode, ExclusionPreview, StorageStats, ProjectBreakdown, InactiveSession, DatabaseMaintenanceStats, CompactResult, ApplyExclusionResult } from '../shared/types'
 import { isCalendarDate, localMidnightIso } from '../shared/localDate'
 import { migrations } from './migrations'
 import { COMPACT_SUMMARY_PREFIX, collapseDuplicateUsageRows, toolNamesPerCall, type ToolRow } from './tokenStats'
@@ -93,6 +93,13 @@ export interface IndexSessionParams {
   toolsUsed?: string | null
   sessionFiles?: SessionFileInput[]
   messages: MessageInput[]
+}
+
+/** deleteExcluded 的結果，交給 vacuumAfterDelete 接著算釋放了多少 */
+export interface ExclusionDeletion {
+  rule: ExclusionRule
+  deletedCount: number
+  bytesBefore: number
 }
 
 /** getMessages / getMessageContext 共用的 SELECT 欄位清單，與 MessageRow/mapMessageRow 相鄰維護避免加欄漏改 */
@@ -243,16 +250,30 @@ export class Database {
   /** started_at 的本地日期：SQLite 的 'localtime' 照程序的時區算，跟 app 其他地方一樣用電腦目前的時區 */
   private static readonly LOCAL_DATE = "date(started_at, 'localtime')"
 
-  constructor(dbPath: string) {
+  /**
+   * @param options.existing 開一個主程序已經建好、migrate 過的 DB（索引 worker 用）：檔案不在就丟錯，
+   *   不建空的、也不碰 schema——建立與 migration 只由主程序在啟動時做一次。
+   */
+  constructor(dbPath: string, options: { existing?: boolean } = {}) {
+    const existing = options.existing ?? false
     // :memory: 不需要建目錄
-    if (dbPath !== ':memory:') {
+    if (dbPath !== ':memory:' && !existing) {
       mkdirSync(path.dirname(dbPath), { recursive: true })
     }
-    this.db = new BetterSqlite3(dbPath)
+    this.db = new BetterSqlite3(dbPath, { fileMustExist: existing })
     this.db.pragma('journal_mode = WAL')
     this.db.pragma('foreign_keys = ON')
+    if (existing) return
     this.initSchema()
     this.runMigrations()
+  }
+
+  /**
+   * 之後這條連線只准讀。啟動後所有寫入都歸索引 worker：漏改的寫入在這裡直接丟 SQLITE_READONLY，
+   * 不會默默去跟 worker 搶寫入鎖、把主程序卡住。
+   */
+  blockWrites(): void {
+    this.db.pragma('query_only = ON')
   }
 
   close(): void {
@@ -695,10 +716,13 @@ export class Database {
     return rows.map(r => r.id)
   }
 
-  /** 在單一 transaction 中執行多個 DB 操作 */
-  runTransaction(fn: () => void): void {
-    const tx = this.db.transaction(fn)
-    tx()
+  /**
+   * 在單一寫入 transaction 中執行多個 DB 操作，回傳 fn 的結果。
+   * 用 IMMEDIATE：呼叫端都是先讀（檢查）再寫。預設的 DEFERRED 在 WAL 下讀完才升級成寫入，中間有別的連線
+   * 寫過就直接丟 SQLITE_BUSY_SNAPSHOT，不會等 busy timeout；而且讀到寫之間的檢查也不算數。
+   */
+  runTransaction<T>(fn: () => T): T {
+    return this.db.transaction(fn).immediate()
   }
 
   /** 一次取得所有 subagent sessions 的 file_mtime（增量比對用） */
@@ -1804,7 +1828,7 @@ export class Database {
 
   /**
    * 壓縮 DB：執行 VACUUM。回傳壓縮前後 bytes。
-   * VACUUM 會鎖整個 DB，期間其他 query 會等待。1GB 資料上可能 10-30s。
+   * VACUUM 期間拿著寫入鎖，別的連線照樣能讀（WAL）。本連線會卡住：1GB 資料上可能 10-30s。
    * VACUUM 不能在 transaction 內執行（SQLite 限制）。
    */
   compactDatabase(): CompactResult {
@@ -1977,17 +2001,22 @@ export class Database {
     this.db.prepare('DELETE FROM exclusion_rules WHERE id = ?').run(id)
   }
 
+  /** 套用規則：刪除並寫規則（deleteExcluded），再 VACUUM（vacuumAfterDelete）。呼叫端勿將本方法包入另一層 transaction。 */
+  applyExclusion(rawRule: ExclusionRuleInput): ApplyExclusionResult {
+    const deletion = this.deleteExcluded(rawRule)
+    return { rule: deletion.rule, ...this.vacuumAfterDelete(deletion) }
+  }
+
   /**
-   * 套用規則：找出匹配 session → 刪除（含 subagent、sessions_fts manual delete、CASCADE 連帶）→ 寫規則 → VACUUM
-   * 注意：VACUUM 不能在 transaction 內執行，已在 tx 外。呼叫端勿將本方法包入另一層 transaction。
-   * VACUUM 為「已 commit delete 後」的 best-effort 壓縮；失敗不 throw，避免讓 caller 以為刪除失敗（資料已永久刪除）。
+   * 套用規則的第一步：找出匹配 session → 刪除（含 subagent、sessions_fts manual delete、CASCADE 連帶）→ 寫規則。
+   * 回傳時已 commit。跟 VACUUM 分開，是因為 VACUUM 可能跑幾十秒，索引 worker 要能先回報「已經刪了」。
    */
-  applyExclusion(rawRule: ExclusionRuleInput): { rule: ExclusionRule; releasedBytes: number; vacuumed: boolean } {
+  deleteExcluded(rawRule: ExclusionRuleInput): ExclusionDeletion {
     const rule = this.normalizeRule(rawRule)
     const bytesBefore = this.getDbBytes()
 
     let deletedCount = 0
-    const result = this.db.transaction(() => {
+    const created = this.runTransaction(() => {
       const sessions = this.findMatchingSessionIds(rule)
       const sessionIds = sessions.map(s => s.id)
       const subagentIds: string[] = []
@@ -2005,13 +2034,20 @@ export class Database {
       for (const pid of affectedProjects) this.updateProjectStats(pid)
       deletedCount = allIds.length
       return createdRule
-    })()
+    })
+    return { rule: created, deletedCount, bytesBefore }
+  }
 
+  /**
+   * 套用規則的第二步：VACUUM（不能在 transaction 內執行）。沒刪到東西就不跑。
+   * 這是「已 commit delete 後」的 best-effort 壓縮；失敗不 throw，避免讓 caller 以為刪除失敗（資料已永久刪除）。
+   */
+  vacuumAfterDelete({ deletedCount, bytesBefore }: ExclusionDeletion): { releasedBytes: number; vacuumed: boolean } {
     let vacuumed = false
     if (deletedCount > 0) {
       try { this.db.exec('VACUUM'); vacuumed = true } catch { /* delete already committed */ }
     }
-    return { rule: result, releasedBytes: Math.max(0, bytesBefore - this.getDbBytes()), vacuumed }
+    return { releasedBytes: Math.max(0, bytesBefore - this.getDbBytes()), vacuumed }
   }
 
   /**
