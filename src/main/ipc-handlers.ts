@@ -7,6 +7,9 @@ import { exportSessionAsMarkdown } from './exporter'
 import type { DatabaseWriter } from './indexerClient'
 import { checkForUpdates, openReleasePage, dismissUpdate } from './updater'
 
+/** 搜尋字串的長度上限，兩種搜尋共用 */
+const MAX_QUERY_LENGTH = 500
+
 /** 將 unknown 轉為 optional string（IPC 參數驗證用） */
 function parseOptionalString(v: unknown): string | null {
   return v != null && typeof v === 'string' ? v : null
@@ -73,7 +76,7 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
 
   ipcMain.handle('search:query', (_event, query: unknown, projectId?: unknown, offset?: unknown, options?: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')
-    if (query.length > 500) throw new Error('Query too long')
+    if (query.length > MAX_QUERY_LENGTH) throw new Error('Query too long')
     const pid = projectId == null ? null : typeof projectId === 'string' ? projectId : String(projectId)
     const off = typeof offset === 'number' ? offset : 0
     return db.search(query, pid, off, undefined, parseSearchOptions(options))
@@ -81,7 +84,7 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
 
   ipcMain.handle('search:sessions', (_event, query: unknown, projectId?: unknown, offset?: unknown, options?: unknown) => {
     if (typeof query !== 'string') throw new Error('Invalid query')
-    if (query.length > 500) throw new Error('Query too long')
+    if (query.length > MAX_QUERY_LENGTH) throw new Error('Query too long')
     const pid = projectId == null ? null : typeof projectId === 'string' ? projectId : String(projectId)
     const off = typeof offset === 'number' ? offset : 0
     return db.searchSessions(query, pid, off, undefined, parseSearchOptions(options))

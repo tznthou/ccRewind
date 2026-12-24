@@ -1,5 +1,6 @@
 import type { ParsedLine, SessionSummary, OutcomeSignals, OutcomeStatus, FileOperation } from '../shared/types'
 import type { SessionFileInput } from './database'
+import { MAX_FILES_TOUCHED } from '../shared/limits'
 import { logSafeError } from './logSafe'
 
 /** 摘要引擎版本（每次規則改動時遞增，讓 backfill 可追蹤） */
@@ -10,7 +11,6 @@ export const SUMMARY_VERSION = 4
 const MAX_INTENT_LEN = 120
 const MAX_SUMMARY_LEN = 300
 const MAX_ACTIVITY_LEN = 80
-const MAX_FILES = 30
 
 // ── Content JSON ──
 
@@ -102,10 +102,13 @@ const SKIP_PATTERNS = [
   /^(繼續|好的|沒問題|開始|來吧)\b/,
 ]
 
+/** 去掉頭尾空白後少於這個字數，就當成空洞開頭 */
+const MIN_MEANINGFUL_CHARS = 5
+
 /** 是否為空洞開頭（greeting / continuation / 太短） */
 function isHollowMessage(text: string): boolean {
   const trimmed = text.trim()
-  if (trimmed.length < 5) return true
+  if (trimmed.length < MIN_MEANINGFUL_CHARS) return true
   return SKIP_PATTERNS.some(p => p.test(trimmed))
 }
 
@@ -182,6 +185,11 @@ const TEST_COMMAND_RE = /\b(npm\s+test|npx\s+vitest|pnpm\s+(test|vitest)|yarn\s+
 // active-work signals: 最後輪在跑型別/lint/狀態檢查 → 視為 in-progress
 const ACTIVE_WORK_RE = /\b(git\s+status|git\s+diff|tsc|typecheck|eslint|lint|prettier)\b/
 
+/** 判斷 in-progress 時，看最後幾個有 tool_use 的 turn */
+const RECENT_TOOL_TURNS = 5
+/** 訊息數少於這個，才可能算 quick-qa */
+const QUICK_QA_MESSAGES_UNDER = 6
+
 const OUTCOME_LABELS: Record<string, string> = {
   'committed': '→ committed',
   'tested': '→ tested',
@@ -208,15 +216,15 @@ function inferOutcome(messages: ParsedLine[]): { status: OutcomeStatus; signals:
     }
   }
 
-  // 最後 5 個有 tool_use 的 turn — 不是 message-slice，因為 session 結尾常是
+  // 最後 RECENT_TOOL_TURNS 個有 tool_use 的 turn — 不是 message-slice，因為 session 結尾常是
   // 大量 thinking/explanation，會把實際 work 推出視窗造成判定漏。
-  const lastToolTurns = messages.filter(m => m.hasToolUse).slice(-5)
+  const lastToolTurns = messages.filter(m => m.hasToolUse).slice(-RECENT_TOOL_TURNS)
   const lastToolNames = lastToolTurns.flatMap(m => m.toolNames)
   if (lastToolNames.some(t => t === 'Edit' || t === 'Write')) {
     signals.endedWithEdits = true
   }
 
-  // 最後 5 個 tool turn 中的 Bash 若含 active-work 指令（typecheck/lint/git status 等），也視為 in-progress
+  // 最後這幾個 tool turn 中的 Bash 若含 active-work 指令（typecheck/lint/git status 等），也視為 in-progress
   if (!signals.endedWithEdits) {
     for (const command of iterBashCommands(lastToolTurns, 'inferOutcome/active-work-scan')) {
       if (ACTIVE_WORK_RE.test(command)) {
@@ -234,7 +242,7 @@ function inferOutcome(messages: ParsedLine[]): { status: OutcomeStatus; signals:
 
   // Quick QA：短 session 且幾乎無 tool_use，且無具體 outcome
   const toolUseCount = messages.filter(m => m.hasToolUse).length
-  if (messages.length < 6 && toolUseCount <= 1) {
+  if (messages.length < QUICK_QA_MESSAGES_UNDER && toolUseCount <= 1) {
     signals.isQuickQA = true
     return { status: 'quick-qa', signals }
   }
@@ -294,6 +302,12 @@ function tagsFromPaths(filePaths: string[]): Set<string> {
   return tags
 }
 
+// 工具次數超過這個才加標籤；四個標籤各自調整，數字相同只是剛好
+const CODE_REVIEW_READS_OVER = 5
+const REFACTOR_EDITS_OVER = 5
+const DEBUGGING_BASH_OVER = 5
+const SCAFFOLDING_WRITES_OVER = 3
+
 /** 從工具使用模式推斷標籤 */
 function tagsFromToolPatterns(toolCounts: Map<string, number>): Set<string> {
   const tags = new Set<string>()
@@ -303,13 +317,13 @@ function tagsFromToolPatterns(toolCounts: Map<string, number>): Set<string> {
   const writeCount = toolCounts.get('Write') ?? 0
 
   // 大量 Read + 少量 Edit = code review
-  if (readCount > 5 && editCount <= 1 && writeCount === 0) tags.add('code-review')
+  if (readCount > CODE_REVIEW_READS_OVER && editCount <= 1 && writeCount === 0) tags.add('code-review')
   // 大量 Edit = refactor（如果還沒有 bug-fix tag）
-  if (editCount > 5) tags.add('refactor')
+  if (editCount > REFACTOR_EDITS_OVER) tags.add('refactor')
   // Bash 密集 = debugging 或 deployment
-  if (bashCount > 5 && editCount <= 2) tags.add('debugging')
+  if (bashCount > DEBUGGING_BASH_OVER && editCount <= 2) tags.add('debugging')
   // 大量 Write = scaffolding / 新功能
-  if (writeCount > 3) tags.add('scaffolding')
+  if (writeCount > SCAFFOLDING_WRITES_OVER) tags.add('scaffolding')
 
   return tags
 }
@@ -468,7 +482,7 @@ export function summarizeSession(
 
   // ── filesTouched（向後相容，逗號分隔） ──
   const uniqueFiles = [...new Set(fileEvents.map(e => e.filePath))]
-  const filesTouched = uniqueFiles.slice(0, MAX_FILES).join(',')
+  const filesTouched = uniqueFiles.slice(0, MAX_FILES_TOUCHED).join(',')
 
   // ── toolsUsed（向後相容） ──
   const toolCounts = new Map<string, number>()

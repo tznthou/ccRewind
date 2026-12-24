@@ -216,6 +216,9 @@ function localMidnightBefore(now: Date, daysAgo: number): string {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate() - daysAgo).toISOString()
 }
 
+/** 專案健康近期與前期各自的天數。前期的起點、終點都從它算，兩段才會一樣長 */
+const HEALTH_WINDOW_DAYS = 7
+
 /**
  * 儀表板「最近 days 天」的起點：今天加前 days − 1 天，7D 就是 7 個日曆天。
  * now 由呼叫端傳入：SQL 的 'now' 直接讀作業系統時鐘，測試釘不住「現在」。
@@ -227,10 +230,13 @@ function rangeStart(days: number, now: Date): string {
 /** now 往前 7 天的同一個鐘面時間（照當地年月日時分建構：中間隔著夏令時間切換也是同一個鐘面時間），格式同上 */
 function sameTimeWeekBefore(now: Date): string {
   return new Date(
-    now.getFullYear(), now.getMonth(), now.getDate() - 7,
+    now.getFullYear(), now.getMonth(), now.getDate() - HEALTH_WINDOW_DAYS,
     now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds(),
   ).toISOString()
 }
+
+/** SQL 的 IN (…) 一批最多放幾個值，超過就分批查 */
+const SQL_IN_CHUNK_SIZE = 500
 
 /**
  * 跨 session 去重的查詢：count 個 uuid 裡，哪些已經存在別的 session。參數依序是要排除的 session id、count 個 uuid。
@@ -838,8 +844,8 @@ export class Database {
   /** 查詢 DB 中已存在的 uuid（用於跨 session 去重 resumed session replay） */
   getExistingUuids(uuids: string[], excludeSessionId: string): Set<string> {
     const result = new Set<string>()
-    for (let i = 0; i < uuids.length; i += 500) {
-      const chunk = uuids.slice(i, i + 500)
+    for (let i = 0; i < uuids.length; i += SQL_IN_CHUNK_SIZE) {
+      const chunk = uuids.slice(i, i + SQL_IN_CHUNK_SIZE)
       const rows = this.db.prepare(existingUuidsSql(chunk.length))
         .all(excludeSessionId, ...chunk) as Array<{ uuid: string }>
       for (const r of rows) result.add(r.uuid)
@@ -995,6 +1001,8 @@ export class Database {
   // ── FTS5 Search ──
 
   static readonly SEARCH_PAGE_SIZE = 30
+  /** 兩種搜尋單次最多回傳的筆數，呼叫端給更大的 limit 也只到這裡 */
+  private static readonly MAX_SEARCH_LIMIT = 100
 
   private static readonly VALID_OUTCOMES = new Set(['committed', 'tested', 'in-progress', 'quick-qa'])
   private static parseOutcomeStatus(v: string | null): OutcomeStatus {
@@ -1010,7 +1018,7 @@ export class Database {
   }
 
   search(query: string, projectId?: string | null, offset = 0, limit = Database.SEARCH_PAGE_SIZE, options?: SearchOptions): SearchPage {
-    limit = Math.min(limit, 100)
+    limit = Math.min(limit, Database.MAX_SEARCH_LIMIT)
     query = Database.fts5QuoteIfNeeded(query)
     try {
       let sql = `
@@ -1085,7 +1093,7 @@ export class Database {
 
   /** 搜尋 session 標題 / 標籤 / 檔案路徑 / 摘要 / 意圖 */
   searchSessions(query: string, projectId?: string | null, offset = 0, limit = Database.SEARCH_PAGE_SIZE, options?: SearchOptions): SessionSearchPage {
-    limit = Math.min(limit, 100)
+    limit = Math.min(limit, Database.MAX_SEARCH_LIMIT)
     query = Database.fts5QuoteIfNeeded(query)
     try {
       let sql = `
@@ -1593,8 +1601,8 @@ export class Database {
     // 近期＝最近 7 個本地日，含還沒過完的今天；前期從 13 天前的午夜到 7 天前的同一時刻，兩段一樣長。
     // 前期若算到那天午夜，近期少了今天還沒過的部分，活動量沒變的專案也會顯示下降。
     // SQL 的佔位依序是近期起點、前期起點、前期終點
-    const recentStart = rangeStart(7, now)
-    const previousStart = rangeStart(14, now)
+    const recentStart = rangeStart(HEALTH_WINDOW_DAYS, now)
+    const previousStart = rangeStart(HEALTH_WINDOW_DAYS * 2, now)
     const previousEnd = sameTimeWeekBefore(now)
     const rows = this.db.prepare(`
       SELECT s.project_id, p.display_name,
@@ -1728,10 +1736,10 @@ export class Database {
 
   // ── 儲存管理（v1.9.0） ──
 
-  /** 切 500 一批執行 SQL，callback 提供 placeholders 與 chunk 內容 */
+  /** 切 SQL_IN_CHUNK_SIZE 一批執行 SQL，callback 提供 placeholders 與 chunk 內容 */
   private chunkedIn(ids: readonly string[], fn: (placeholders: string, chunk: readonly string[]) => void): void {
-    for (let i = 0; i < ids.length; i += 500) {
-      const chunk = ids.slice(i, i + 500)
+    for (let i = 0; i < ids.length; i += SQL_IN_CHUNK_SIZE) {
+      const chunk = ids.slice(i, i + SQL_IN_CHUNK_SIZE)
       fn(chunk.map(() => '?').join(','), chunk)
     }
   }
