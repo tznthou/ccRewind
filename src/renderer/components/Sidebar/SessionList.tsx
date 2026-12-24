@@ -5,6 +5,7 @@ import { useAppState, useAppDispatch } from '../../context/AppContext'
 import { useI18n } from '../../i18n/useI18n'
 import { useListboxKeyNav } from '../../hooks/useListboxKeyNav'
 import type { SessionMeta } from '../../../shared/types'
+import { MAX_FILES_TOUCHED } from '../../../shared/limits'
 import { buildRemoteControlUrl } from '../../../shared/remoteControl'
 import { openExternalUrl } from '../../utils/openExternal'
 import { formatDateTime, formatDuration } from '../../utils/formatTime'
@@ -267,7 +268,7 @@ export default function SessionList() {
                     const count = session.filesTouched!.split(',').length
                     return (
                       <span className={styles.fileCount}>
-                        {t('sidebar.sessionList.fileCount', { count: `${count}${count >= 30 ? '+' : ''}` })}
+                        {t('sidebar.sessionList.fileCount', { count: `${count}${count >= MAX_FILES_TOUCHED ? '+' : ''}` })}
                       </span>
                     )
                   })()}
