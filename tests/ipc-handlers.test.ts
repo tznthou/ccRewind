@@ -245,7 +245,7 @@ describe('IPC Handlers', () => {
   })
 
   describe('storage:overview', () => {
-    it('returns aggregated { stats, projects, inactiveSessions, rules }', () => {
+    it('returns aggregated { stats, projects, rules }', () => {
       seedData(db)
       const handler = getHandler('storage:overview')
       const result = handler(event)
@@ -253,23 +253,7 @@ describe('IPC Handlers', () => {
       expect(result.stats.messageCount).toBe(2)
       expect(Array.isArray(result.projects)).toBe(true)
       expect(result.projects[0].projectId).toBe('proj-1')
-      expect(Array.isArray(result.inactiveSessions)).toBe(true)
       expect(result.rules).toEqual([])
-    })
-
-    it('threshold 0 marks all sessions as inactive', () => {
-      seedData(db)
-      const handler = getHandler('storage:overview')
-      const result = handler(event, 0)
-      expect(result.inactiveSessions.length).toBeGreaterThan(0)
-    })
-
-    it('invalid thresholdDays falls back to default (no throw)', () => {
-      seedData(db)
-      const handler = getHandler('storage:overview')
-      expect(() => handler(event, -1)).not.toThrow()
-      expect(() => handler(event, 'bad')).not.toThrow()
-      expect(() => handler(event, 3.14)).not.toThrow()
     })
   })
 
@@ -490,7 +474,7 @@ describe('IPC Handlers', () => {
       for (const [channel, params] of Object.entries(args)) await getHandler(channel)(event, ...params)
       // 新增的 channel 要歸到這裡、或歸到下面交給 writer 的那組
       const elsewhere = ['session:set-starred', 'storage:apply', 'storage:remove-rule', 'storage:compact', 'indexer:reindex',
-        'export:markdown', 'updates:check', 'updates:get-state', 'updates:open-release', 'updates:dismiss']
+        'export:markdown', 'updates:check', 'updates:open-release', 'updates:dismiss']
       expect(vi.mocked(ipcMain.handle).mock.calls.map(c => c[0]).sort()).toEqual([...Object.keys(args), ...elsewhere].sort())
       expect(getHandler('search:query')(event, 'hello').results).toHaveLength(1)
     })

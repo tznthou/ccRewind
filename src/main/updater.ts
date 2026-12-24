@@ -58,10 +58,6 @@ let cachedState: UpdateState = {
 
 let inflight: Promise<UpdateState> | null = null
 
-export function getUpdateState(): UpdateState {
-  return { ...cachedState }
-}
-
 export async function checkForUpdates(): Promise<UpdateState> {
   // 去重：同一時間只發一個請求
   if (inflight) return inflight

@@ -383,21 +383,10 @@ export interface ProjectBreakdown {
   latestTimestamp: string | null
 }
 
-/** 不活動 session 建議項 */
-export interface InactiveSession {
-  sessionId: string
-  projectId: string
-  projectName: string
-  title: string | null
-  lastActivity: string | null
-  messageCount: number
-}
-
 /** 儲存管理頁聚合 payload（一次拉齊 UI 所有區塊資料） */
 export interface StorageOverview {
   stats: StorageStats
   projects: ProjectBreakdown[]
-  inactiveSessions: InactiveSession[]
   rules: ExclusionRule[]
 }
 
@@ -473,14 +462,12 @@ export interface ElectronAPI {
   reindex: () => Promise<void>
   /** 檢查更新（回傳最新狀態） */
   checkForUpdates: () => Promise<UpdateState>
-  /** 取得目前更新狀態（不發請求） */
-  getUpdateState: () => Promise<UpdateState>
   /** 開啟 GitHub Release 頁面 */
   openReleasePage: () => Promise<void>
   /** 略過此版本的更新提示 */
   dismissUpdate: (version: string) => Promise<void>
-  /** 儲存管理總覽（stats + projects + inactive + rules 一次拉齊） */
-  getStorageOverview: (thresholdDays?: number) => Promise<StorageOverview>
+  /** 儲存管理總覽（stats + projects + rules 一次拉齊） */
+  getStorageOverview: () => Promise<StorageOverview>
   /** 預覽排除規則影響（不刪任何資料，同時取得一次性 applyToken） */
   previewExclusion: (rule: ExclusionRuleInput) => Promise<ExclusionPreviewResult>
   /**
