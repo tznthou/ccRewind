@@ -213,7 +213,7 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
     const rule = applyToken.rule
     applyToken = null // one-time consume
     if (exclusionMode === 'delete') return writer.applyExclusion(rule)
-    return writer.addExclusionRule(rule).then(created => ({ rule: created, releasedBytes: 0, vacuumed: false }))
+    return writer.addExclusionRule(rule).then(created => ({ rule: created }))
   })
 
   ipcMain.handle('storage:remove-rule', (_event, id: unknown) => {
@@ -226,6 +226,7 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
   ipcMain.handle('storage:db-stats', () => db.getDatabaseMaintenanceStats())
 
   // 在子程序裡跑：等正在跑的索引結束才開始，1GB 資料上 VACUUM 可能 10-30 秒。期間讀取照常，其他寫入與索引要排隊。
+  // 已經有一個在排隊或在跑時共用它，拿到同一個結果。
   // 呼叫端負責 UX（loading 狀態 / 禁止其他操作）。
   ipcMain.handle('storage:compact', () => writer.compactDatabase())
 

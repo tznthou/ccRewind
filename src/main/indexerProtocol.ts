@@ -39,8 +39,6 @@ export interface SerializedError {
 
 export type WorkerReply =
   | { id: number; type: 'progress'; progress: IndexerProgress }
-  /** applyExclusion 的刪除與規則已經 commit，接著才 VACUUM。之後 worker 死掉或 app 結束，這個指令仍算成功 */
-  | { id: number; type: 'committed'; rule: ExclusionRule }
   | { id: number; type: 'result'; value: unknown }
   | { id: number; type: 'error'; error: SerializedError }
 

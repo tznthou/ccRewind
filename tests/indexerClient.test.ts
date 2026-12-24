@@ -1,13 +1,14 @@
 import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import os from 'node:os'
 import { mkdtemp, rm, mkdir, writeFile, utimes } from 'node:fs/promises'
+import BetterSqlite3 from 'better-sqlite3'
 import { Database } from '../src/main/database'
 import { IndexerClient, type IndexerClientOptions } from '../src/main/indexerClient'
 import { runIndexer } from '../src/main/indexer'
-import type { ExclusionRuleInput, IndexerProgress, IndexerStatus } from '../src/shared/types'
+import type { CompactResult, ExclusionRuleInput, IndexerProgress, IndexerStatus } from '../src/shared/types'
 import { buildIndexerFiles, holdVacuum, wrapIndexerWorker, type BuiltFiles } from './fixtures/indexerWorker'
 
 // 這裡開的都是真的 worker 執行緒、真的 VACUUM 子程序與真的 DB 檔，沒有 mock
@@ -252,15 +253,14 @@ describe('write commands during a round', () => {
         log('apply', client.applyExclusion(byProject('-drop'))),
       ])
     }))
-    const [compacted, , , applied] = await commands as [{ bytesBefore: number }, void, void, { vacuumed: boolean }]
+    const [compacted, , , applied] = await commands as [{ bytesBefore: number }, void, void, unknown]
 
-    // 寫入在這輪還沒結束時就做完了；VACUUM（compact 與 apply 的後半）等到這輪之後
-    for (const name of ['star', 'add+remove']) expect(order.indexOf(name), order.join()).toBeLessThan(order.indexOf('done'))
-    for (const name of ['compact', 'apply']) expect(order.indexOf(name), order.join()).toBeGreaterThan(order.indexOf('done'))
-    // apply 的刪除與規則不等這輪：途中就看得到
+    // 寫入在這輪還沒結束時就做完了，apply 也是：刪完就回，不等 VACUUM。compact 等到這輪之後
+    for (const name of ['star', 'add+remove', 'apply']) expect(order.indexOf(name), order.join()).toBeLessThan(order.indexOf('done'))
+    expect(order.indexOf('compact'), order.join()).toBeGreaterThan(order.indexOf('done'))
     expect(deletedMidRound).toBe(true)
     expect(compacted.bytesBefore).toBeGreaterThan(0)
-    expect(applied.vacuumed).toBe(true)
+    expect(applied).toEqual({ rule: db.getExclusionRules()[0] })
 
     expect(db.getSessions('-keep')).toHaveLength(60)
     expect(db.getSessions('-keep').filter(s => s.starred).map(s => s.id)).toEqual(['keep-000'])
@@ -312,62 +312,146 @@ describe('VACUUM in a child process', () => {
 
     held.release()
     await Promise.all([compact, round, ...writes])
-    expect(order.filter(name => ['star', 'unstar', 'add'].includes(name))).toEqual(['star', 'unstar', 'add'])
-    // apply 的 VACUUM 排在先到的那輪後面
-    expect(order.indexOf('apply')).toBeGreaterThan(order.indexOf('round'))
+    expect(order.filter(name => name !== 'compact')).toEqual(['star', 'unstar', 'add', 'apply', 'round'])
     expect(db.getSessions('-keep').some(s => s.starred)).toBe(false)
     expect(db.getSessions('-drop')).toEqual([])
+    // 刪除 commit 時前一個 VACUUM 已經結束，不能算在它頭上：要再跑一個
+    await waitUntil(() => db.getDatabaseMaintenanceStats().freelistPages === 0)
+    await client.triggerIndexer()
     expect(held.starts()).toBe(2)
   })
 
-  it('a VACUUM waits for the running round', async () => {
-    const held = holdVacuum(built.vacuumPath, tmpDir)
-    const client = await indexedClient({ vacuumPath: held.vacuumPath })
-    await writeManySessions('-more', 40)
-    let compact: Promise<unknown> | undefined
-    await client.triggerIndexer((s) => {
-      if (s.phase === 'indexing') compact ??= client.compactDatabase()
-      expect(held.starts()).toBe(0)
-    })
-    held.release()
-    await compact
-    expect(held.starts()).toBe(1)
-  })
+  /**
+   * worker 索引到第一個 session 時停住，等測試把指令送出（writeFile(marker)）才繼續，指令因此一定在這輪途中處理。
+   * events 記下 worker 裡事情發生的順序：開 VACUUM 子程序的那一刻、這輪結束。不看子程序多快跑起來。
+   */
+  function gatedWorker(): { workerPath: string; marker: string; events: () => string[] } {
+    const log = path.join(tmpDir, 'events')
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `
+      const event = (name) => fs.appendFileSync(${JSON.stringify(log)}, name + '\\n')
+      const childProcess = require('node:child_process')
+      const { execFile } = childProcess
+      childProcess.execFile = (...args) => { event('vacuum'); return execFile(...args) }
+      const post = parentPort.postMessage.bind(parentPort)
+      const cell = new Int32Array(new SharedArrayBuffer(4))
+      parentPort.postMessage = (m) => {
+        if (m.type === 'progress' && m.progress.phase === 'done') event('done')
+        post(m)
+        if (m.type !== 'progress' || m.progress.phase !== 'indexing' || m.progress.total < 10) return
+        for (let i = 0; i < 1000 && !fs.existsSync(marker); i++) Atomics.wait(cell, 0, 0, 5)
+      }`)
+    return { ...wrapped, events: () => existsSync(log) ? readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [] }
+  }
 
-  it('really compacts the file', async () => {
-    const client = await indexedClient()
-    const applied = await client.applyExclusion(byProject('-drop'))
-    expect(applied.vacuumed).toBe(true)
+  it('a VACUUM waits for the running round and serves everyone who asked meanwhile', async () => {
+    const gated = gatedWorker()
+    const client = await indexedClient({ workerPath: gated.workerPath })
+    await writeManySessions('-more', 40)
+    let commands: Promise<[CompactResult, unknown, CompactResult]> | undefined
+    let bytesAtRequest = 0
+    await client.triggerIndexer((s) => {
+      if (s.phase !== 'indexing' || commands) return
+      bytesAtRequest = db.getDbBytes()
+      commands = Promise.all([client.compactDatabase(), client.applyExclusion(byProject('-drop')), client.compactDatabase()])
+      writeFileSync(gated.marker, '')
+    })
+    const [first, , second] = await commands!
+    await client.triggerIndexer() // 排在任何多出來的 VACUUM 後面
+    expect(gated.events()).toEqual(['done', 'done', 'vacuum', 'done'])
+    expect(second).toEqual(first)
+    expect(first.bytesBefore).toBeGreaterThan(bytesAtRequest) // 開始前才量，不是要求的時候
     expect(db.getDatabaseMaintenanceStats().freelistPages).toBe(0)
   })
+
+  it('a compact requested while one is running joins it and gets the same result', async () => {
+    const held = holdVacuum(built.vacuumPath, tmpDir)
+    const client = await indexedClient({ vacuumPath: held.vacuumPath })
+    const first = client.compactDatabase()
+    await waitUntil(() => held.pid() !== undefined)
+    const second = client.compactDatabase()
+    await new Promise(resolve => setTimeout(resolve, 100)) // worker 收到 second 之後才放行
+    held.release()
+    expect(await second).toEqual(await first)
+    await client.triggerIndexer()
+    expect(held.starts()).toBe(1)
+    // 結束之後再要求的，是新的一個
+    await client.compactDatabase()
+    expect(held.starts()).toBe(2)
+  })
+
+  it('nothing deleted: no VACUUM', async () => {
+    const gated = gatedWorker()
+    const client = await indexedClient({ workerPath: gated.workerPath })
+    await expect(client.applyExclusion({ projectId: null, dateFrom: '1990-01-01', dateTo: '1990-01-02' })).resolves.toMatchObject({ rule: { dateFrom: '1990-01-01' } })
+    await client.triggerIndexer()
+    expect(gated.events()).toEqual(['done', 'done'])
+  })
+
+  const fileSize = (suffix: string): number => statSync(dbPath + suffix).size
+
+  it('gives the space back on disk while the main connection stays open', async () => {
+    await writeManySessions('-drop', 200)
+    const client = await indexedClient()
+    await client.applyExclusion(byProject('-drop')) // 背景的 VACUUM 與下面的 compact 是同一個
+    const result = await client.compactDatabase()
+    expect(fileSize('-wal')).toBe(0)
+    expect(result.bytesAfter).toBe(fileSize('') + fileSize('-shm'))
+    expect(result.releasedBytes).toBe(result.bytesBefore - result.bytesAfter)
+    expect(result.releasedBytes).toBeGreaterThan(0)
+    expect(db.getDatabaseMaintenanceStats().freelistPages).toBe(0)
+  })
+
+  it('a reader blocking the checkpoint does not make the VACUUM fail', async () => {
+    const client = await indexedClient()
+    const reader = new BetterSqlite3(dbPath, { readonly: true })
+    const cursor = reader.prepare('SELECT * FROM messages').iterate()
+    cursor.next()
+    await client.applyExclusion(byProject('-drop'))
+    await expect(client.compactDatabase()).resolves.toMatchObject({ bytesBefore: expect.any(Number) })
+    expect(fileSize('-wal')).toBeGreaterThan(0) // 真的有擋到
+    cursor.return!()
+    reader.close()
+    expect(db.getDatabaseMaintenanceStats().freelistPages).toBe(0)
+  }, 15_000) // checkpoint 會等讀取的人等滿 busy timeout（5 秒）
+
+  /** worker 自己的 console.error 寫進 marker */
+  const loggingWorker = (setup = ''): { workerPath: string; logged: () => string } => {
+    const { workerPath, marker } = wrapIndexerWorker(built.workerPath, tmpDir, `
+      console.error = (...args) => fs.appendFileSync(marker, args.join(' ') + '\\n')
+      ${setup}`)
+    return { workerPath, logged: () => existsSync(marker) ? readFileSync(marker, 'utf-8') : '' }
+  }
 
   it.each([
     ['fails', `console.error('disk is full'); process.exit(1)`, /disk is full/],
     ['is killed', `process.kill(process.pid, 'SIGKILL')`, /SIGKILL|code/],
-  ])('a child that %s: applyExclusion resolves as not vacuumed, compact rejects, and the worker goes on', async (_name, script, message) => {
+  ])('a child that %s: the deletion still succeeds, the worker logs it once, every compact gets the error, and the worker goes on', async (_name, script, message) => {
     const vacuumPath = path.join(tmpDir, 'broken.cjs')
     await writeFile(vacuumPath, script)
-    const client = await indexedClient({ vacuumPath })
-    await expect(client.applyExclusion(byProject('-drop'))).resolves.toMatchObject({ rule: { projectId: '-drop' }, vacuumed: false })
-    await expect(client.compactDatabase()).rejects.toThrow(message)
+    const { workerPath, logged } = loggingWorker()
+    const client = await indexedClient({ workerPath, vacuumPath })
+    const applied = await client.applyExclusion(byProject('-drop'))
+    expect(applied).toEqual({ rule: db.getExclusionRules()[0] })
+    await waitUntil(() => logged() !== '')
+    expect(logged()).toMatch(message)
+    expect(logged().match(/VACUUM failed/g)).toHaveLength(1)
+    const both = await Promise.allSettled([client.compactDatabase(), client.compactDatabase()])
+    for (const result of both) expect(String((result as PromiseRejectedResult).reason)).toMatch(message)
+    expect(logged().match(/VACUUM failed/g)).toHaveLength(2) // 兩個 compact 是同一個 VACUUM
     await expect(client.setSessionStarred('keep-000', true)).resolves.toBeUndefined()
   })
 
-  it('the worker dying during the VACUUM: a committed deletion resolves, the child is killed and writes work again', async () => {
+  it('the worker dying during a background VACUUM: the deletion was already reported, the child is killed and writes work again', async () => {
     const held = holdVacuum(built.vacuumPath, tmpDir)
     const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `
       const timer = setInterval(() => { if (fs.existsSync(marker)) { fs.rmSync(marker); throw new Error('boom') } }, 5)
       timer.unref()`)
     const client = await indexedClient({ workerPath: wrapped.workerPath, vacuumPath: held.vacuumPath })
-    const applied = client.applyExclusion(byProject('-drop'))
+    await expect(client.applyExclusion(byProject('-drop'))).resolves.toMatchObject({ rule: { projectId: '-drop' } })
     await waitUntil(() => held.pid() !== undefined)
     const star = client.setSessionStarred('keep-000', true)
     star.catch(() => {})
     await writeFile(wrapped.marker, '')
-
-    const result = await applied
-    expect(result).toEqual({ rule: db.getExclusionRules()[0], releasedBytes: 0, vacuumed: false })
-    expect(result.rule.projectId).toBe('-drop')
     await expect(star).rejects.toThrow('boom')
     await expect(client.setSessionStarred('keep-000', true)).resolves.toBeUndefined()
     await waitUntil(() => !isAlive(held.pid()!)) // SIGKILL 送出後過一下才生效；沒送的話它會活到 10 秒後
@@ -419,6 +503,7 @@ describe('when the worker dies', () => {
 describe('quitting', () => {
   it('mid-round: a write already sent is kept, the database is healthy and the rest is indexed next time', async () => {
     await writeManySessions('-proj', 80)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const client = createClient()
     let stopping: Promise<void> | undefined
     let star: Promise<void> | undefined
@@ -430,6 +515,8 @@ describe('quitting', () => {
     await expect(round).rejects.toThrow('quitting')
     await expect(star).resolves.toBeUndefined()
     await stopping
+    expect(error).not.toHaveBeenCalled() // 正常結束沒有東西要報
+    error.mockRestore()
     await expect(client.setSessionStarred('proj-000', false)).rejects.toThrow('quitting')
 
     db.close()
@@ -445,9 +532,12 @@ describe('quitting', () => {
   it('during a VACUUM: kills the child, commits every accepted write exactly once and skips the rest of the VACUUM', async () => {
     for (const project of ['-keep', '-drop', '-drop2']) await writeManySessions(project, 2)
     const held = holdVacuum(built.vacuumPath, tmpDir)
-    const client = createClient({ vacuumPath: held.vacuumPath })
+    // 跟著 app 結束的 VACUUM 不是失敗：worker 與主程序都不該留 log
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `console.error = (...args) => fs.appendFileSync(marker, args.join(' '))`)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const client = createClient({ workerPath: wrapped.workerPath, vacuumPath: held.vacuumPath })
     await client.triggerIndexer()
-    const running = client.applyExclusion(byProject('-drop'))
+    await expect(client.applyExclusion(byProject('-drop'))).resolves.toMatchObject({ rule: { projectId: '-drop' } })
     await waitUntil(() => held.pid() !== undefined)
     expect(writeLockIsFree()).toBe(false)
 
@@ -464,12 +554,14 @@ describe('quitting', () => {
 
     expect(isAlive(held.pid()!)).toBe(false)
     expect(held.starts()).toBe(1)
-    await expect(running).resolves.toMatchObject({ rule: { projectId: '-drop' }, releasedBytes: 0, vacuumed: false })
-    await expect(queued).resolves.toMatchObject({ rule: { projectId: '-drop2' }, releasedBytes: 0, vacuumed: false })
+    await expect(queued).resolves.toMatchObject({ rule: { projectId: '-drop2' } })
     await expect(star).resolves.toBeUndefined()
     await expect(add).resolves.toMatchObject({ projectId: '-keep' })
     expect((await rejected).map(r => r.status)).toEqual(['rejected', 'rejected'])
     expect(roundStatus).not.toHaveBeenCalled() // 結束途中沒有開始下一個工作
+    expect(existsSync(wrapped.marker)).toBe(false)
+    expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
 
     db.close()
     db = new Database(dbPath)
@@ -494,7 +586,7 @@ describe('quitting', () => {
       stopping = client.stop()
     })).rejects.toThrow('quitting')
     await stopping
-    await expect(applied).resolves.toMatchObject({ rule: { projectId: '-drop' }, releasedBytes: 0, vacuumed: false })
+    await expect(applied).resolves.toMatchObject({ rule: { projectId: '-drop' } })
     expect(held.starts()).toBe(0)
     expect(db.getSessions('-drop')).toEqual([])
     expect(db.getExclusionRules()).toHaveLength(1)
@@ -511,6 +603,32 @@ describe('quitting', () => {
     await expect(star).rejects.toThrow('quitting')
     expect(error.mock.calls.flat().join()).toMatch(/did not stop within 100 ms.*1 write/)
     error.mockRestore()
+  })
+
+  it('the worker exiting before it confirmed an accepted write is logged with the count', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const held = holdVacuum(built.vacuumPath, tmpDir)
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `parentPort.on('message', (m) => { if (m.op === 'shutdown') process.exit(3) })`)
+    const client = createClient({ workerPath: wrapped.workerPath, vacuumPath: held.vacuumPath })
+    const compact = client.compactDatabase()
+    await waitUntil(() => held.pid() !== undefined)
+    const writes = Promise.allSettled([compact, client.setSessionStarred('x', true), client.addExclusionRule(byProject('-keep'))])
+    await client.stop()
+    expect((await writes).map(r => r.status)).toEqual(['rejected', 'rejected', 'rejected'])
+    expect(error.mock.calls.flat().join()).toMatch(/exited.*2 write/)
+    error.mockRestore()
+  })
+
+  it('a database that fails to close is logged and does not hold up quitting', async () => {
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `
+      console.error = (...args) => fs.appendFileSync(marker, args.join(' '))
+      Sqlite.prototype.close = () => { throw new Error('still busy') }`)
+    const client = createClient({ workerPath: wrapped.workerPath })
+    await client.triggerIndexer()
+    const started = performance.now()
+    await client.stop(3000)
+    expect(performance.now() - started).toBeLessThan(2000)
+    expect(readFileSync(wrapped.marker, 'utf-8')).toContain('still busy')
   })
 
   it('does nothing when no worker was ever started', async () => {

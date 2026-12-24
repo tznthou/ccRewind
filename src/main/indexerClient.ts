@@ -31,8 +31,6 @@ export interface IndexerClientOptions {
 
 interface PendingRequest {
   command: IndexCommand | WriteCommand
-  /** applyExclusion 已經 commit 的規則：有它，之後 worker 死掉或 app 結束都不算失敗，只是沒 VACUUM */
-  committedRule?: ExclusionRule
   onProgress?: (progress: IndexerProgress) => void
   resolve: (value: unknown) => void
   reject: (err: Error) => void
@@ -134,15 +132,16 @@ export class IndexerClient implements DatabaseWriter {
         new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), limitMs) }),
       ])
       clearTimeout(timer)
+      const unconfirmed = [...this.pending.values()].filter(p => p.command.op !== 'index' && p.command.op !== 'compactDatabase').length
+      if (exited && unconfirmed > 0) console.error(`[indexer] the worker exited while quitting without confirming ${unconfirmed} write(s)`)
       if (!exited) {
-        const unconfirmed = [...this.pending.values()].filter(p => p.command.op !== 'index' && p.command.op !== 'compactDatabase' && !p.committedRule)
-        console.error(`[indexer] the worker did not stop within ${limitMs} ms; giving up on ${unconfirmed.length} write(s) it has not confirmed`)
+        console.error(`[indexer] the worker did not stop within ${limitMs} ms; giving up on ${unconfirmed} write(s) it has not confirmed`)
         // 不 await：卡在 JS 裡的會立刻停；卡在原生呼叫裡的要等它返回，結束程序時一樣會等
         void worker.terminate()
       }
     }
     this.worker = null
-    this.settlePending(new Error('The app is quitting'))
+    this.rejectPending(new Error('The app is quitting'))
   }
 
   private write<K extends WriteOperation>(op: K, args: WriteOperations[K]['args']): Promise<WriteOperations[K]['result']> {
@@ -177,9 +176,6 @@ export class IndexerClient implements DatabaseWriter {
       case 'progress':
         request.onProgress?.(reply.progress)
         return
-      case 'committed':
-        request.committedRule = reply.rule
-        return
       case 'result':
         this.pending.delete(reply.id)
         request.resolve(reply.value)
@@ -194,16 +190,13 @@ export class IndexerClient implements DatabaseWriter {
   private onWorkerGone(worker: Worker, err: Error): void {
     if (this.worker !== worker || this.stopped) return
     this.worker = null
-    this.settlePending(err)
+    this.rejectPending(err)
   }
 
-  /** worker 不在了：等著的請求以 err 拒絕，刪除已經 commit 的照成功回報 */
-  private settlePending(err: Error): void {
+  /** worker 不在了：等著的請求都以 err 拒絕 */
+  private rejectPending(err: Error): void {
     const requests = [...this.pending.values()]
     this.pending.clear()
-    for (const { committedRule, resolve, reject } of requests) {
-      if (committedRule) resolve({ rule: committedRule, releasedBytes: 0, vacuumed: false } satisfies ApplyExclusionResult)
-      else reject(err)
-    }
+    for (const { reject } of requests) reject(err)
   }
 }

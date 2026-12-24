@@ -64,11 +64,13 @@ app.on('will-quit', (event) => {
   event.preventDefault()
   if (quitting) return
   quitting = true
-  writer.stop().catch((err) => {
-    console.error('Failed to stop the indexer worker:', err)
-  }).finally(() => {
+  writer.stop().finally(() => {
     db?.close()
     db = null
-    app.exit(0)
+  }).catch((err) => {
+    console.error('Failed to shut down cleanly:', err)
+  }).finally(() => {
+    writer = null // 下面會再發一次 will-quit，這次放行，讓 Electron 照正常流程結束
+    app.quit()
   })
 })

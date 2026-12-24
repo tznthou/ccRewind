@@ -401,11 +401,9 @@ export interface StorageOverview {
   rules: ExclusionRule[]
 }
 
-/** applyExclusion 結果 */
+/** applyExclusion 結果。刪除 commit 就回，VACUUM 之後才在背景跑，所以這裡沒有釋放了多少空間 */
 export interface ApplyExclusionResult {
   rule: ExclusionRule
-  releasedBytes: number
-  vacuumed: boolean
 }
 
 /** DB 維護資訊：用於 Storage 頁的 compact UI */

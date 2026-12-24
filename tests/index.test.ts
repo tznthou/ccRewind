@@ -124,7 +124,7 @@ describe('index.ts start-up wiring', () => {
     expect(reindexPassedTo(1)).toBe(reindexPassedTo(0))
   })
 
-  it('on quit waits for the worker, closes the database and exits; no window is opened meanwhile', async () => {
+  it('on quit waits for the worker, closes the database and quits normally; no window is opened meanwhile', async () => {
     let finish: () => void = () => {}
     client().stop.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
     const event = { preventDefault: vi.fn() }
@@ -134,7 +134,7 @@ describe('index.ts start-up wiring', () => {
     expect(client().stop).toHaveBeenCalledTimes(1)
     h.handlers.activate[0]()
     expect(createMainWindow).toHaveBeenCalledTimes(2)
-    expect(app.exit).not.toHaveBeenCalled()
+    expect(app.quit).not.toHaveBeenCalled()
     // 被結束打斷的那輪索引不是失敗，不留下 Indexer failed
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     client().triggerIndexer.mockRejectedValueOnce(new Error('The app is quitting'))
@@ -144,14 +144,20 @@ describe('index.ts start-up wiring', () => {
     error.mockRestore()
 
     finish()
-    await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(0))
+    await vi.waitFor(() => expect(app.quit).toHaveBeenCalledTimes(1))
     expect(database().close).toHaveBeenCalledTimes(1)
+    expect(app.exit).not.toHaveBeenCalled()
+
+    // app.quit() 會再發一次 will-quit：這次要放行，不能又攔下來繞圈
+    h.handlers['will-quit'][0](event)
+    expect(event.preventDefault).toHaveBeenCalledTimes(2)
+    expect(client().stop).toHaveBeenCalledTimes(1)
   })
 })
 
 // 結束只會發生一次，所以另外載入一次 index.ts
-describe('index.ts quitting when stopping the worker fails', () => {
-  it('logs it and still closes the database and exits', async () => {
+describe('index.ts quitting when something fails', () => {
+  it.each(['stopping the worker', 'closing the database'])('%s fails: logs it and still quits', async (failure) => {
     vi.resetModules()
     vi.clearAllMocks()
     for (const key of Object.keys(h.handlers)) delete h.handlers[key]
@@ -160,11 +166,13 @@ describe('index.ts quitting when stopping the worker fails', () => {
     await h.ready
     const { IndexerClient: ReloadedClient } = await import('../src/main/indexerClient')
     const { Database: ReloadedDatabase } = await import('../src/main/database')
-    vi.mocked(vi.mocked(ReloadedClient).mock.instances[0]).stop.mockRejectedValueOnce(new Error('broken'))
+    const { close } = vi.mocked(vi.mocked(ReloadedDatabase).mock.instances[0])
+    if (failure === 'closing the database') close.mockImplementationOnce(() => { throw new Error('broken') })
+    else vi.mocked(vi.mocked(ReloadedClient).mock.instances[0]).stop.mockRejectedValueOnce(new Error('broken'))
     h.handlers['will-quit'][0]({ preventDefault: vi.fn() })
-    await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(0))
-    expect(vi.mocked(ReloadedDatabase).mock.instances[0].close).toHaveBeenCalledTimes(1)
-    expect(error).toHaveBeenCalledWith('Failed to stop the indexer worker:', expect.any(Error))
+    await vi.waitFor(() => expect(app.quit).toHaveBeenCalledTimes(1))
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(error).toHaveBeenCalledWith('Failed to shut down cleanly:', expect.objectContaining({ message: 'broken' }))
     error.mockRestore()
   })
 })

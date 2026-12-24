@@ -2006,7 +2006,7 @@ export class Database {
    * app 執行期間不走這裡：索引 worker 自己呼叫 deleteExcluded，VACUUM 交給子程序（databaseVacuum）。
    * VACUUM 為「已 commit delete 後」的 best-effort 壓縮；失敗不 throw，避免讓 caller 以為刪除失敗（資料已永久刪除）。
    */
-  applyExclusion(rawRule: ExclusionRuleInput): ApplyExclusionResult {
+  applyExclusion(rawRule: ExclusionRuleInput): ApplyExclusionResult & { releasedBytes: number; vacuumed: boolean } {
     const { rule, deletedCount, bytesBefore } = this.deleteExcluded(rawRule)
     let vacuumed = false
     if (deletedCount > 0) {
