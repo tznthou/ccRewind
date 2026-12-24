@@ -23,8 +23,7 @@
   --color-accent-light: #E0F7FA;
   --color-error: #c82333;
 
-  /* Dual accent (for themes with separate user/assistant colors) */
-  --color-accent-user: #0891B2;
+  /* Assistant accent */
   --color-accent-assistant: #D97706;
 
   /* Token heat gutter */
@@ -141,17 +140,14 @@
 
   /* Layout */
   --sidebar-width: 280px;
-  --session-item-height: 56px;
 
   /* Radius */
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 6px;
-  --radius-bubble: 6px;
 
   /* Shadows */
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.08);
-  --shadow-bubble: 0 1px 2px rgba(0, 0, 0, 0.04);
 }
 
 html, body, #root {
@@ -210,7 +206,6 @@ mark {
   --color-text-muted: #BEC4B2;
   --color-accent: #F8E06A;
   --color-accent-light: #24543D;
-  --color-accent-user: #94D0F4;
   --color-accent-assistant: #F8E06A;
   /* 熱度條：正值天藍、負值粉筆橘（粉紅只留給已捨棄分支，兩種色條才分得開） */
   --color-heat-positive: #94D0F4;
@@ -239,7 +234,6 @@ mark {
   --chalk-sky: #94D0F4;
   --chalk-orange: #FBB77B;
   --chalk-green: #B9E39A;
-  --chalk-lilac: #D3B2F0;
   --wood-light: #DDB585;
   --wood-dark: #C99D6B;
   --wood-edge: #8B6A44;
@@ -325,9 +319,7 @@ mark {
   --radius-sm: 3px;
   --radius-md: 6px;
   --radius-lg: 9px;
-  --radius-bubble: 6px;
   --shadow-card: none;
-  --shadow-bubble: none;
 }
 
 [data-theme="board"] ::-webkit-scrollbar-thumb {

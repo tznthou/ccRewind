@@ -1,7 +1,7 @@
 import BetterSqlite3 from 'better-sqlite3'
 import { mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
-import type { Project, SessionMeta, Message, MessageContext, SearchPage, SearchOptions, SessionSearchPage, SessionTokenStats, SessionFile, FileOperation, OutcomeStatus, DailyUsage, ProjectStats, DistributionItem, WorkPatterns, DailyEfficiency, WasteSession, ProjectHealth, RelatedSession, FileHistoryEntry, SubagentSession, SessionTask, ExclusionRule, ExclusionRuleInput, ExclusionMode, ExclusionPreview, StorageStats, ProjectBreakdown, InactiveSession, DatabaseMaintenanceStats, CompactResult, ApplyExclusionResult } from '../shared/types'
+import type { Project, SessionMeta, Message, MessageContext, SearchPage, SearchOptions, SessionSearchPage, SessionTokenStats, SessionFile, FileOperation, OutcomeStatus, DailyUsage, ProjectStats, DistributionItem, WorkPatterns, DailyEfficiency, WasteSession, ProjectHealth, RelatedSession, FileHistoryEntry, SubagentSession, SessionTask, ExclusionRule, ExclusionRuleInput, ExclusionMode, ExclusionPreview, StorageStats, ProjectBreakdown, DatabaseMaintenanceStats, CompactResult, ApplyExclusionResult } from '../shared/types'
 import { isCalendarDate, localMidnightIso } from '../shared/localDate'
 import { migrations } from './migrations'
 import { COMPACT_SUMMARY_PREFIX, collapseDuplicateUsageRows, toolNamesPerCall, type ToolRow } from './tokenStats'
@@ -703,23 +703,6 @@ export class Database {
   /** 刪除指定 parent session 的所有 subagent sessions */
   deleteSubagentSessions(parentSessionId: string): void {
     this.db.prepare('DELETE FROM subagent_sessions WHERE parent_session_id = ?').run(parentSessionId)
-  }
-
-  /** 刪除單一 subagent session（含對應的 sessions/messages 資料） */
-  deleteSubagentSession(subagentId: string): void {
-    const doDelete = this.db.transaction(() => {
-      this.db.prepare('DELETE FROM messages WHERE session_id = ?').run(subagentId)
-      this.db.prepare('DELETE FROM session_files WHERE session_id = ?').run(subagentId)
-      this.db.prepare('DELETE FROM sessions WHERE id = ?').run(subagentId)
-      this.db.prepare('DELETE FROM subagent_sessions WHERE id = ?').run(subagentId)
-    })
-    doDelete()
-  }
-
-  /** 取得指定 parent session 的所有 subagent ID */
-  getSubagentSessionIds(parentSessionId: string): string[] {
-    const rows = this.db.prepare('SELECT id FROM subagent_sessions WHERE parent_session_id = ?').all(parentSessionId) as Array<{ id: string }>
-    return rows.map(r => r.id)
   }
 
   /**
@@ -1897,35 +1880,6 @@ export class Database {
       estimatedBytes: totalMsg > 0 ? Math.round((r.message_count / totalMsg) * dbBytes) : 0,
       earliestTimestamp: r.earliest,
       latestTimestamp: r.latest,
-    }))
-  }
-
-  getInactiveSessions(thresholdDays: number): InactiveSession[] {
-    if (!Number.isInteger(thresholdDays) || thresholdDays < 0) {
-      throw new Error(`thresholdDays must be a non-negative integer, got: ${thresholdDays}`)
-    }
-    const rows = this.db.prepare(`
-      SELECT s.id, s.project_id, p.display_name, s.title, s.ended_at, s.message_count
-      FROM sessions s JOIN projects p ON p.id = s.project_id
-      WHERE s.id ${Database.EXCLUDE_SUBAGENTS}
-        AND s.ended_at IS NOT NULL
-        AND DATE(s.ended_at) < DATE('now', ? || ' days')
-      ORDER BY s.ended_at ASC
-    `).all(`-${thresholdDays}`) as Array<{
-      id: string
-      project_id: string
-      display_name: string
-      title: string | null
-      ended_at: string | null
-      message_count: number
-    }>
-    return rows.map(r => ({
-      sessionId: r.id,
-      projectId: r.project_id,
-      projectName: r.display_name,
-      title: r.title,
-      lastActivity: r.ended_at,
-      messageCount: r.message_count,
     }))
   }
 

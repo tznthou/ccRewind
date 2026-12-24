@@ -1749,13 +1749,6 @@ describe('exclusion_rules schema (v16)', () => {
   })
 })
 
-describe('getInactiveSessions input validation', () => {
-  it('rejects non-integer / negative thresholdDays', () => {
-    expect(() => db.getInactiveSessions(-1)).toThrow(/non-negative integer/)
-    expect(() => db.getInactiveSessions(1.5)).toThrow(/non-negative integer/)
-  })
-})
-
 describe('exclusion rules CRUD', () => {
   beforeEach(() => {
     db.upsertProject('proj-a', '/Users/test/a')
@@ -2133,7 +2126,7 @@ describe('rule-only snapshot (exclusion_rule_kept)', () => {
   })
 })
 
-describe('getStorageStats / getProjectBreakdown / getInactiveSessions', () => {
+describe('getStorageStats / getProjectBreakdown', () => {
   beforeEach(() => {
     seedSession('s-a1', 'proj-a', '/a', '2026-01-10T00:00:00.000Z', 3)
     seedSession('s-a2', 'proj-a', '/a', '2026-02-15T00:00:00.000Z', 4)
@@ -2160,25 +2153,6 @@ describe('getStorageStats / getProjectBreakdown / getInactiveSessions', () => {
     expect(b.sessionCount).toBe(1)
     expect(b.messageCount).toBe(2)
     expect(a.estimatedBytes).toBeGreaterThan(b.estimatedBytes)
-  })
-
-  it('inactive: threshold picks old sessions only', () => {
-    // getInactiveSessions 以 SQLite DATE('now') 計算門檻，樣本必須相對真實時間產生，不可寫死日期：
-    // 否則時間推移後近期樣本會漂過 90 天門檻造成假性失敗（原寫死「當前為 2026-04-20」的假設已於 2026-06 失效）。
-    const DAY_MS = 24 * 60 * 60 * 1000
-    const oldEndedAt = new Date(Date.now() - 200 * DAY_MS).toISOString()
-    const recentEndedAt = new Date(Date.now() - 10 * DAY_MS).toISOString()
-    seedSession('s-old', 'proj-b', '/b', oldEndedAt, 1)
-    seedSession('s-recent', 'proj-b', '/b', recentEndedAt, 1)
-    const inactive90 = db.getInactiveSessions(90)
-    // 200 天前 -> 超過門檻 -> 應被挑；10 天前 -> 未達門檻 -> 不應被挑
-    expect(inactive90.map(s => s.sessionId)).toContain('s-old')
-    expect(inactive90.map(s => s.sessionId)).not.toContain('s-recent')
-  })
-
-  it('inactive: threshold 0 picks all sessions with ended_at', () => {
-    const inactive0 = db.getInactiveSessions(0)
-    expect(inactive0.length).toBe(3)
   })
 })
 

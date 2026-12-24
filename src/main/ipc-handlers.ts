@@ -5,7 +5,7 @@ import type { ExclusionMode, ExclusionRuleInput, IndexerStatus, SearchOptions } 
 import { isCalendarDate } from '../shared/localDate'
 import { exportSessionAsMarkdown } from './exporter'
 import type { DatabaseWriter } from './indexerClient'
-import { checkForUpdates, getUpdateState, openReleasePage, dismissUpdate } from './updater'
+import { checkForUpdates, openReleasePage, dismissUpdate } from './updater'
 
 /** 搜尋字串的長度上限，兩種搜尋共用 */
 const MAX_QUERY_LENGTH = 500
@@ -183,14 +183,10 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
   let applyToken: { id: string; rule: ExclusionRuleInput; expiresAt: number } | null = null
   const APPLY_TOKEN_TTL_MS = 60_000
 
-  ipcMain.handle('storage:overview', (_event, thresholdDays?: unknown) => {
-    const days = typeof thresholdDays === 'number' && Number.isInteger(thresholdDays) && thresholdDays >= 0
-      ? Math.min(thresholdDays, 3650)
-      : 60
+  ipcMain.handle('storage:overview', () => {
     return {
       stats: db.getStorageStats(),
       projects: db.getProjectBreakdown(),
-      inactiveSessions: db.getInactiveSessions(days),
       rules: db.getExclusionRules(),
     }
   })
@@ -236,8 +232,6 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
   // ── 更新檢查 ──
 
   ipcMain.handle('updates:check', () => checkForUpdates())
-
-  ipcMain.handle('updates:get-state', () => getUpdateState())
 
   ipcMain.handle('updates:open-release', () => openReleasePage())
 

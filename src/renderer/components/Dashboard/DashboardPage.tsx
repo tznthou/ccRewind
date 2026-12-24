@@ -1,5 +1,5 @@
 import { useState, useEffect, useId, type ReactNode } from 'react'
-import type { DailyUsage, ProjectStats, DistributionItem, WorkPatterns, DailyEfficiency, WasteSession, ProjectHealth } from '../../../shared/types'
+import type { DailyUsage, DistributionItem, WorkPatterns, DailyEfficiency, WasteSession, ProjectHealth } from '../../../shared/types'
 import { useAppDispatch } from '../../context/AppContext'
 import { useI18n } from '../../i18n/useI18n'
 import type { MessageKey } from '../../i18n/messages'
@@ -65,8 +65,6 @@ export default function DashboardPage() {
   const dispatch = useAppDispatch()
 
   const [usage, setUsage] = useState<DailyUsage[]>([])
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [projectStats, setProjectStats] = useState<ProjectStats[]>([])
   const [tools, setTools] = useState<DistributionItem[]>([])
   const [tags, setTags] = useState<DistributionItem[]>([])
   const [patterns, setPatterns] = useState<WorkPatterns | null>(null)
@@ -78,7 +76,6 @@ export default function DashboardPage() {
   useEffect(() => {
     window.api.getProjectStats()
       .then(ps => {
-        setProjectStats(ps)
         const labels = projectLabels(ps.map(p => p.displayName))
         setProjects(ps.map((p, i) => ({ id: p.projectId, name: p.displayName, label: labels[i] })))
       })

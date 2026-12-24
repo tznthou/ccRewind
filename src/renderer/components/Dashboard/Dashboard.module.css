@@ -145,32 +145,7 @@
   padding: var(--space-xl) 0;
 }
 
-/* ── Project Ranking ── */
-
-.rankingList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
-}
-
-.rankingItem {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  padding: var(--space-xs) var(--space-sm);
-  border-radius: var(--radius-sm);
-}
-
-.rankingItem:hover {
-  background: var(--color-bg-hover);
-}
-
-.rankingBar {
-  height: 6px;
-  border-radius: 3px;
-  background: var(--color-accent);
-  transition: width 0.3s ease;
-}
+/* ── Project name (ProjectHealth) ── */
 
 .rankingName {
   flex: 1;
@@ -180,13 +155,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
-}
-
-.rankingValue {
-  font-size: var(--font-size-xs);
-  color: var(--color-text-muted);
-  font-family: var(--font-mono);
-  white-space: nowrap;
 }
 
 /* ── Work Pattern Heatmap ── */
@@ -223,12 +191,6 @@
   margin-top: var(--space-md);
   font-size: var(--font-size-sm);
   color: var(--color-text-secondary);
-}
-
-.durationValue {
-  font-weight: 600;
-  font-family: var(--font-mono);
-  color: var(--color-text);
 }
 
 /* ── Card Header (title + toggle) ── */
