@@ -10,12 +10,16 @@ import type { ParsedTaskContent } from '../shared/types'
  * - blocks / blockedBy 不存在或非 array → 空陣列
  * - description / activeForm 不存在或非 string → null
  * - 未知 status enum → 保留原字串，由 UI 層 fallback 顯示
+ *
+ * @param onMissing 檔案不存在（ENOENT）時呼叫。null 本身分不出「檔案被刪了」與「讀不到或壞掉」，
+ *   而只有後者該算進 skipped；事後再查檔案在不在會有競態，所以由這次讀取自己回報。
  */
-export async function parseTaskFile(filePath: string): Promise<ParsedTaskContent | null> {
+export async function parseTaskFile(filePath: string, onMissing?: () => void): Promise<ParsedTaskContent | null> {
   let raw: string
   try {
     raw = await readFile(filePath, 'utf-8')
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') onMissing?.()
     return null
   }
 

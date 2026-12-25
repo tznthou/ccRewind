@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import type { ExclusionRule, IndexerProgress, ParsedLine, ParsedSession, ScannedTask, ParsedTaskContent } from '../shared/types'
 import { localDateOf } from '../shared/localDate'
 import type { Database, MessageInput } from './database'
-import { scanProjects, scanSubagents, scanTasks, DEFAULT_BASE_DIR, DEFAULT_TASKS_BASE_DIR } from './scanner'
+import { scanProjects, scanSubagents, scanTasks, isDirUnreadable, DEFAULT_BASE_DIR, DEFAULT_TASKS_BASE_DIR } from './scanner'
 import { logSafe, logSafeError } from './logSafe'
 import { parseSession } from './parser'
 import { parseTaskFile } from './task-parser'
@@ -337,7 +337,7 @@ function writeSession(
     const messages = markedLines.filter(m => !(m.uuid && existingUuids.has(m.uuid)))
 
     // 純 replay session（所有 messages 都被去重）→ 跳過，不寫入 DB。
-    // 不計入 skipped：那個數字在 UI 上的文案是「解析失敗的 session…已跳過」，而這裡
+    // 不計入 skipped：那個數字在 UI 上的文案是「讀不到或解析失敗的 session…已跳過」，而這裡
     // 一個位元組都沒丟——內容就在去重時匹配到的那個 session 裡。resume 過的 session
     // 每輪都會走這條，計進去等於把常態當成災情。改為整輪結束後彙總一行 log。
     if (messages.length === 0 && parsed.messages.length > 0) return 'replay-only'
@@ -815,12 +815,19 @@ async function runTaskScanning(
       if (!db.hasSession(session.sessionId)) continue
 
       let scanned: ScannedTask[]
+      let scanFailures = 0
       try {
-        scanned = await scanTasks(tasksBaseDir, session.sessionId)
+        scanned = await scanTasks(tasksBaseDir, session.sessionId, () => { scanFailures++ })
       } catch (err) {
         skipped++
         console.warn(`[indexer] tasks of session ${logSafe(session.sessionId)} not scanned - ${logSafeError(err)}`)
         continue
+      }
+      if (scanFailures > 0) {
+        // 根目錄進不去時每個 session 都會失敗一次，照數就變成 session 總數。
+        // 整輪只算一次，剩下的也不用再試；DB 裡已有的 task 不動，下一輪再補。
+        if (await isDirUnreadable(tasksBaseDir)) return skipped + 1
+        skipped += scanFailures
       }
       if (scanned.length === 0) continue
 
@@ -837,10 +844,13 @@ async function runTaskScanning(
           continue
         }
 
-        const content = await parseTaskFile(task.filePath)
+        let missing = false
+        const content = await parseTaskFile(task.filePath, () => { missing = true })
         if (!content) {
+          // 掃到之後才被刪掉的檔案不是讀取失敗，跟掃描層的 ENOENT 一樣不算
+          if (missing) continue
           skipped++
-          console.warn(`[indexer] task ${logSafe(key)} not indexed (unparsable): ${logSafe(task.filePath)}`)
+          console.warn(`[indexer] task ${logSafe(key)} not indexed (unreadable or unparsable): ${logSafe(task.filePath)}`)
           continue
         }
 
