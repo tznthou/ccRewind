@@ -22,8 +22,8 @@ ccRewind 只讀取你的對話歷史，不會修改 `~/.claude/` 下任何檔案
 
 到 [Releases](https://github.com/tznthou/ccRewind/releases) 下載對應平台的版本：
 
-- **macOS**：`ccRewind-<version>-arm64.dmg` 拖曳到 Applications，或 `arm64.zip` 解壓後直接執行
-- **Windows**：`ccRewind-Setup-<version>-x64.exe` 安裝，或 `win-x64.zip` 解壓後執行
+- **macOS**：`ccrewind-<version>-mac-arm64.dmg` 拖曳到 Applications，或 `ccrewind-<version>-mac-arm64.zip` 解壓後直接執行
+- **Windows**：`ccrewind-<version>-win-x64.exe` 安裝，或 `ccrewind-<version>-win-x64.zip` 解壓後執行
 
 ### 首次啟動會看到系統警告
 
@@ -36,13 +36,12 @@ ccRewind 目前未購買 Apple Developer ID / Microsoft 程式碼簽章，第一
 
 ## 2. 首次啟動與索引（1–2 分鐘）
 
-啟動後 ccRewind 自動掃描 `~/.claude/projects/` 並建立索引。Sidebar 底部會顯示進度條，依序跑三個階段：
+啟動後 ccRewind 自動掃描 `~/.claude/projects/` 並建立索引。Sidebar 底部會顯示進度條，依序跑兩個階段：
 
 | 階段 | 意思 |
 |------|------|
 | 掃描中 | 列出所有 JSONL 檔案 |
-| 解析中 | 讀入訊息、抽工具使用、算 token 統計 |
-| 索引中 | 寫入 SQLite + FTS5 全文索引 |
+| 索引中 | 逐場讀入訊息、抽工具使用、算 token 統計，並寫入 SQLite + FTS5 全文索引 |
 
 典型速度：**500 sessions 首次索引約 30 秒**，大型資料庫可能一兩分鐘。你不用等它跑完才開始用——專案清單會即時浮現，已索引完的 session 立刻可瀏覽。
 
@@ -65,7 +64,7 @@ ccRewind 目前未購買 Apple Developer ID / Microsoft 程式碼簽章，第一
    - user / assistant 氣泡介面
    - Markdown 與程式碼語法高亮
    - tool_use / tool_result 預設摺疊，點擊展開
-   - assistant 訊息左側有 token 熱力色碼條（綠=cache 命中佳、紅=高成本）
+   - assistant 訊息左側有 token 熱力色碼條（時間線主題：綠=cache 命中佳、紅=高成本；黑板主題：天藍=cache 命中佳、橘=高成本）
 
 ### 把對話存成 Markdown
 
@@ -97,13 +96,15 @@ Sidebar 最上方的搜尋列支援兩種模式（右側 radio 切換）：
 
 ---
 
-## 5. 切換主題 · Dashboard · Storage
+## 5. 標題列：儀表板 · 儲存管理 · 主題 · 字級 · 語言
 
-右上角標題列有三個按鈕：
+標題列右上角由左到右有五組按鈕：
 
-- **Dashboard**（四格方塊圖示）：跨 Session 分析儀表板——使用趨勢、專案健康度、未收尾的對話、工具/標籤分佈、工作模式熱力圖
-- **Storage**（圓柱圖示）：索引資料庫管理——DB 大小、專案佔用、排除規則、資料庫壓縮
-- **ThemeSwitcher**：兩種主題一鍵切換——時間線 Timeline / 黑板 Blackboard
+- **儀表板**（Dashboard，四格方塊圖示）：跨 Session 分析儀表板——使用趨勢、專案健康度、未收尾的對話、工具/標籤分佈、工作模式熱力圖
+- **儲存管理**（Storage，圓柱圖示）：索引資料庫管理——DB 大小、專案佔用、排除規則、資料庫壓縮
+- **佈景主題**（兩個圖示）：時間線 / 黑板，一鍵切換
+- **字體大小**（三個大小不同的 A）：一般 / 大 / 特大
+- **語言**（中 / EN）：切換中文或英文介面
 
 ---
 

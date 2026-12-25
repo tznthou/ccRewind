@@ -43,7 +43,7 @@ Open any session and click **Show Token Budget** at the top of the conversation 
 - **Where to save**: Advice that only appears when it applies to this session, such as the cache expiring after an hour or more away, or restarting after a model switch
 - **Details** (collapsed by default): Total input, total output, cache hit rate and model, the token breakdown pie chart, and the per-call output intensity heat bar
 
-In the message list, each assistant bubble has a colored gutter on the left: green for good cache hits, red for turns that injected large amounts of new context (budget killers). You can spot expensive turns intuitively without expanding the panel.
+In the message list, each assistant bubble has a colored gutter on the left: green for good cache hits, red for turns that injected large amounts of new context (budget killers). The Blackboard theme uses sky blue instead of green (cheap) and orange instead of red (expensive). You can spot expensive turns intuitively without expanding the panel.
 
 Each session row in the sidebar shows the total token count (e.g. 1.2M), and clicking the **Tokens** button re-sorts the list by token consumption.
 
