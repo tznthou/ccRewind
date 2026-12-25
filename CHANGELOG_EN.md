@@ -7,6 +7,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.31.0] - 2026-12-26
+
+### Changed
+
+- **The window no longer freezes while the index catches up** ([#193](https://github.com/tznthou/ccRewind/pull/193)): indexing, and database writes after start-up, now run in a background thread. Indexing takes as long in total as before
+- **Applying a "delete" exclusion rule reports back as soon as the data is deleted** ([#193](https://github.com/tznthou/ccRewind/pull/193)): it used to wait for the database to be compacted, with the whole app unresponsive meanwhile; the space is now given back to the disk in the background
+  - Known limit: after a deletion, the storage page shows the smaller size only once you open it again
+- **You can keep browsing while the database is compacted** ([#193](https://github.com/tznthou/ccRewind/pull/193)): stars, exclusion rule changes and syncs take effect once it ends; if a sync is running, compaction starts after it. Quitting the app normally partway cancels the compaction, and no data is lost
+- **Looking up duplicate messages across sessions now uses a covering index** ([#189](https://github.com/tznthou/ccRewind/pull/189)): the database moves to schema v29; conversation data is not rewritten
+  - ⚠️ **If you already have an index, the first launch of this version rebuilds this database index first, so the window appears later**; how long depends on the amount of data and the machine. On the maintainer's index (3.2 GB, about 3 million messages) it took 9–13 seconds
+  - The database grows, by more the more messages it holds; while the app is open there is also a temporary file, which goes away when you quit the app normally. The maintainer's index grew by about 103 MiB, with a temporary file of about 211 MiB
+  - Known limit: without enough disk space the upgrade does not complete and no window appears; the existing data is unchanged, so free up some space and open the app again
+- **The token pie, and the dashboard's tool and tag pies, are drawn at once** ([#180](https://github.com/tznthou/ccRewind/pull/180)): the entry animation of about 2 seconds is gone
+- **Dependency updates**: Electron from 44.10.2 to 44.13.3 ([#181](https://github.com/tznthou/ccRewind/pull/181), [#183](https://github.com/tznthou/ccRewind/pull/183), [#188](https://github.com/tznthou/ccRewind/pull/188), [#191](https://github.com/tznthou/ccRewind/pull/191)); `@tanstack/react-virtual` from 3.14.26 to 3.14.34, and vite, used for development, from 6.4.5 to 6.4.6 ([#190](https://github.com/tznthou/ccRewind/pull/190)); `@types/react`, used for development, from 19.3.0 to 19.3.3 ([#184](https://github.com/tznthou/ccRewind/pull/184)); Node, used in CI, from 22.23.4 to 22.23.5 ([#185](https://github.com/tznthou/ccRewind/pull/185))
+- **Documentation**: the README explains that Token Budget percentages and the limit line are measured against the model's full context window, so they may not match the number in Claude Code's status line ([#186](https://github.com/tznthou/ccRewind/pull/186))
+
+### Fixed
+
+- **No more sideways scrolling in narrow windows** ([#187](https://github.com/tznthou/ccRewind/pull/187)): in a conversation with the Token Budget details open, and on the dashboard with the window at its narrowest (800px)
+  - Trade-off: when a narrow window has no room for every cell, the output intensity heat bar merges adjacent calls into one cell that shows only the call with the most output; the others cannot be hovered
+
 ## [1.30.0] - 2026-11-09
 
 ### Added

@@ -6,6 +6,27 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本號遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [1.31.0] - 2026-12-26
+
+### Changed
+
+- **補索引時畫面不再卡住**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：索引與啟動後的資料庫寫入改在背景執行緒跑。索引花的總時間沒有變短
+- **套用「刪除」型排除規則，刪完就回報**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：以前要等資料庫壓縮完，期間整個 app 沒有回應；現在空間在背景還給磁碟
+  - 已知限制：刪除後，儲存管理頁要重新進入才會顯示縮小後的大小
+- **壓縮資料庫期間可以照常瀏覽**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：加星號、改排除規則與同步會等壓縮結束才生效；正在同步時，壓縮會等同步完才開始。中途正常結束 app 會取消壓縮，不會遺失資料
+- **跨對話查重複訊息改用覆蓋索引**（[#189](https://github.com/tznthou/ccRewind/pull/189)）：資料庫升級到 schema v29，不改寫對話資料
+  - ⚠️ **已有索引的人，第一次開新版會先重建這個索引，視窗會晚一點出現**，時間依資料量與電腦而異。維護者的索引（3.2 GB、約 300 萬則訊息）實測 9–13 秒
+  - 資料庫會變大，訊息越多增加越多；app 開著時還會多一個暫存檔，正常結束 app 後消失。維護者的索引多了約 103 MiB，暫存檔約 211 MiB
+  - 已知限制：磁碟空間不夠時升級不會完成，視窗也不會出現；原本的資料不變，騰出空間再開即可
+- **Token 圓餅圖、儀表板的工具與標籤圓餅圖直接畫出來**（[#180](https://github.com/tznthou/ccRewind/pull/180)）：拿掉約 2 秒的進場動畫
+- **依賴更新**：Electron 從 44.10.2 更新到 44.13.3（[#181](https://github.com/tznthou/ccRewind/pull/181)、[#183](https://github.com/tznthou/ccRewind/pull/183)、[#188](https://github.com/tznthou/ccRewind/pull/188)、[#191](https://github.com/tznthou/ccRewind/pull/191)）；`@tanstack/react-virtual` 從 3.14.26 更新到 3.14.34、開發用的 vite 從 6.4.5 更新到 6.4.6（[#190](https://github.com/tznthou/ccRewind/pull/190)）；開發用的 `@types/react` 從 19.3.0 更新到 19.3.3（[#184](https://github.com/tznthou/ccRewind/pull/184)）；CI 用的 Node 從 22.23.4 更新到 22.23.5（[#185](https://github.com/tznthou/ccRewind/pull/185)）
+- **文件**：README 說明 Token Budget 的百分比與上限線是對模型的完整視窗算的，跟 Claude Code status line 的數字可能對不起來（[#186](https://github.com/tznthou/ccRewind/pull/186)）
+
+### Fixed
+
+- **窄視窗不再水平捲動**（[#187](https://github.com/tznthou/ccRewind/pull/187)）：展開 Token Budget 詳細數據的對話頁，以及視窗縮到最窄（800px）時的儀表板
+  - 代價：窄視窗放不下時，輸出強度熱力條會把相鄰的呼叫併成一格，只顯示其中輸出最多的那次，其他次滑鼠停不到
+
 ## [1.30.0] - 2026-11-09
 
 ### Added
