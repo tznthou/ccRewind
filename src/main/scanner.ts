@@ -210,7 +210,7 @@ export async function scanSubagents(
  * - 過濾條件：`.json` 結尾，排除 `.lock` 與其他非 json 檔
  * - 空殼目錄（只有 .lock 或全空）→ 回 []
  *
- * @param onScanFailure 目錄或單一 task 檔遇到非 ENOENT 錯誤時各呼叫一次。回傳值本身
+ * @param onScanFailure 目錄或單一 task 檔遇到非 ENOENT 錯誤時各呼叫一次（整個目錄進不去只算目錄那一次）。回傳值本身
  *   分不出「沒有 task」與「這次讀不到」，呼叫端靠它把讀不到的算進 skipped。
  */
 export async function scanTasks(
@@ -245,7 +245,11 @@ export async function scanTasks(
     try {
       fileStat = await stat(filePath)
     } catch (err) {
-      if (warnUnlessMissing('cannot stat task file', filePath, err)) onScanFailure?.()
+      if (warnUnlessMissing('cannot stat task file', filePath, err)) {
+        onScanFailure?.()
+        // 列得出檔名但進不去（只有讀沒有執行權限）時每個檔都會失敗：整個資料夾算一次就好
+        if (await isDirUnreadable(sessionTasksDir)) return []
+      }
       continue
     }
     if (!fileStat.isFile()) continue
@@ -266,19 +270,19 @@ export async function scanTasks(
 }
 
 /**
- * 整個 tasks 根目錄是不是都進不去（權限、掛載點失效、根目錄變成一般檔案）。
- * 這時每個 session 都會各失敗一次，呼叫端用它把整輪收成一次失敗。
+ * 整個目錄是不是都進不去（權限、掛載點失效、變成一般檔案）。這時底下每一項都會
+ * 各失敗一次，呼叫端用它收成一次：tasks 根目錄收成整輪一次，session 的資料夾收成一次。
  *
- * 查的是 `<根目錄>/.` 而不是 readdir(根目錄)：能不能往下走跟能不能列出來是兩個權限，
+ * 查的是 `<目錄>/.` 而不是 readdir(目錄)：能不能往下走跟能不能列出來是兩個權限，
  * 只看 readdir 會把「列得出來但進不去」漏掉，也會把「列不出來但底下讀得到」誤判成全壞。
  * 用字串接而不用 path.join，因為 join 會把結尾的 `.` 收掉。
  */
-export async function isTasksRootUnreadable(tasksBaseDir: string): Promise<boolean> {
+export async function isDirUnreadable(dir: string): Promise<boolean> {
   try {
-    await stat(`${tasksBaseDir}${path.sep}.`)
+    await stat(`${dir}${path.sep}.`)
     return false
   } catch (err) {
-    return warnUnlessMissing('cannot enter tasks root', tasksBaseDir, err)
+    return warnUnlessMissing('cannot enter dir', dir, err)
   }
 }
 

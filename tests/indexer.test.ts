@@ -2084,6 +2084,25 @@ describe('runIndexer — task 掃描失敗要算進 skipped', () => {
     expect(subjects('sess-ok')).toEqual(['new task'])
   })
 
+  it('一場的任務資料夾列得出來但進不去：算一次，不是每個檔一次', async (ctx) => {
+    await createSessions('sess-444', 'sess-ok')
+    for (const id of ['1', '2', '3']) await writeTask('sess-444', id, `task ${id}`)
+    await writeTask('sess-ok', '1', 'readable')
+    const dir = path.join(tasksDir, 'sess-444')
+    await chmod(dir, 0o444)
+    if (await stat(path.join(dir, '1.json')).then(() => true, () => false)) {
+      await chmod(dir, 0o755)
+      ctx.skip()
+    }
+
+    const skipped = await runAndCountSkipped()
+    await chmod(dir, 0o755)
+
+    expect(skipped).toBe(1)
+    expect(subjects('sess-444')).toEqual([])
+    expect(subjects('sess-ok')).toEqual(['readable'])
+  })
+
   it('一個任務檔讀不到：加 1，同資料夾的其他任務照常索引', async (ctx) => {
     await createSessions('sess-file')
     await writeTask('sess-file', '1', 'readable')

@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import type { ExclusionRule, IndexerProgress, ParsedLine, ParsedSession, ScannedTask, ParsedTaskContent } from '../shared/types'
 import { localDateOf } from '../shared/localDate'
 import type { Database, MessageInput } from './database'
-import { scanProjects, scanSubagents, scanTasks, isTasksRootUnreadable, isFileGone, DEFAULT_BASE_DIR, DEFAULT_TASKS_BASE_DIR } from './scanner'
+import { scanProjects, scanSubagents, scanTasks, isDirUnreadable, isFileGone, DEFAULT_BASE_DIR, DEFAULT_TASKS_BASE_DIR } from './scanner'
 import { logSafe, logSafeError } from './logSafe'
 import { parseSession } from './parser'
 import { parseTaskFile } from './task-parser'
@@ -825,7 +825,7 @@ async function runTaskScanning(
       if (scanFailures > 0) {
         // 根目錄進不去時每個 session 都會失敗一次，照數就變成 session 總數。
         // 整輪只算一次，剩下的也不用再試；DB 裡已有的 task 不動，下一輪再補。
-        if (await isTasksRootUnreadable(tasksBaseDir)) return skipped + 1
+        if (await isDirUnreadable(tasksBaseDir)) return skipped + 1
         skipped += scanFailures
       }
       if (scanned.length === 0) continue
