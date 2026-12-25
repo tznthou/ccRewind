@@ -480,11 +480,11 @@ export function summarizeSession(
   const fileEvents = extractFileEvents(messages)
   const sessionFiles = aggregateFileEvents(fileEvents)
 
-  // ── filesTouched（向後相容，逗號分隔） ──
+  // ── filesTouched（逗號分隔；session 搜尋與檔案數用） ──
   const uniqueFiles = [...new Set(fileEvents.map(e => e.filePath))]
   const filesTouched = uniqueFiles.slice(0, MAX_FILES_TOUCHED).join(',')
 
-  // ── toolsUsed（向後相容） ──
+  // ── toolsUsed（「工具:次數」逗號分隔；儀表板的工具分佈用） ──
   const toolCounts = new Map<string, number>()
   for (const msg of messages) {
     for (const name of msg.toolNames) {

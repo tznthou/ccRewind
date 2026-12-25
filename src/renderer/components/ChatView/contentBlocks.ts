@@ -49,7 +49,7 @@ export function extractToolBlocks(contentJson: string | null): ContentBlock[] {
 
 /**
  * 從 message.contentJson 抽出 thinking blocks。
- * 仿 MessageBubble 的 extractToolBlocks 範式：寬容解析，壞結構回空陣列、不中斷。
+ * 跟 extractToolBlocks 一樣寬容解析：壞結構回空陣列、不中斷。
  */
 export function extractThinkingBlocks(contentJson: string | null): ThinkingBlock[] {
   if (!contentJson) return []

@@ -126,7 +126,7 @@
   --font-display: 'Instrument Serif', serif;
   --font-body: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-code: 'SF Mono', 'Fira Code', Menlo, Monaco, Consolas, monospace;
-  /* Aliases for backward compat */
+  /* 元件主要用這兩個名字；主題換字型時改的是 --font-body／--font-code，這裡會跟著變 */
   --font-sans: var(--font-body);
   --font-mono: var(--font-code);
 
