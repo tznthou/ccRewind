@@ -11,6 +11,8 @@ import { summarizeSession, SUMMARY_VERSION } from './summarizer'
 
 export type ProgressCallback = (status: IndexerProgress) => void
 
+export const READ_FIRST_TIMESTAMP_MAX_BYTES = 64 * 1024 * 1024
+
 /**
  * 掃整份 JSONL，回傳第一個帶 timestamp 的行。與 parser.parseSession 的 startedAt
  * 來源一致（整檔掃）——否則 applyExclusion 依完整掃描的 started_at 刪了 session，
@@ -18,8 +20,6 @@ export type ProgressCallback = (status: IndexerProgress) => void
  * DoS guard：大於 maxBytes 的檔案直接回 null（null 對 date rule 保守不匹配，
  * 下游走 parseSession 路徑保持原有行為）。
  */
-export const READ_FIRST_TIMESTAMP_MAX_BYTES = 64 * 1024 * 1024
-
 export async function readFirstTimestamp(
   filePath: string,
   maxBytes: number = READ_FIRST_TIMESTAMP_MAX_BYTES,
@@ -747,15 +747,15 @@ export async function runIndexer(
   }
 
   // 磁碟上已消失的 subagent 標記為 archived（不刪 —— 理由見 archiveStaleSubagents）。
-  // 守衛：掃描層把讀取失敗轉成空陣列（scanner.ts 三處 return []），indexer 分不出
-  // 「使用者刪光了」與「掃描失敗」。照樣 archive，一次權限錯誤就會把 subagent
-  // 標成已封存——寧可少做也不要誤傷。兩種失敗形態都要擋：
+  // 守衛：掃描層讀取失敗時回空陣列或少幾筆，只看結果分不出「使用者刪光了」與
+  // 「掃描失敗」。照樣 archive，一次權限錯誤就會把 subagent 標成已封存——寧可少做
+  // 也不要誤傷。這些失敗形態都要擋：
   //   - 部分失敗：某個 session 的 subagents/ 讀不到，但別的 session 掃得到。
   //     計數非零，只看數量的守衛放它過關，失敗那個 session 的 subagent 就遭殃。
-  //   - 上游失敗：project 層級就讀不到（scanner 三處 continue），那底下的 session
-  //     根本不會進上面的迴圈，subagentScanFailed 也就永遠是 false——要靠 scanProjects
-  //     自己回報。
-  //   - 全面失敗：整個 baseDir 讀不到，掃描結果全空。
+  //   - 上游失敗：baseDir、project 目錄或 session 檔讀不到，那些 session 根本
+  //     不會進上面的迴圈，subagentScanFailed 也就不會因它們變成 true——要靠
+  //     scanProjects 自己回報（scanFailed）。
+  //   - baseDir 不存在：scanner 不把 ENOENT 算成失敗，掃描結果全空也不會回報。
   // 前兩者靠 scanner 回報的訊號，最後一個只能從「掃到 0 筆但 DB 有記錄」反推。
   if (subagentScanFailed || scanFailed) {
     console.warn(`[indexer] skipped subagent archiving: a scan failed (cannot tell deletions from unreadable dirs)`)
@@ -785,6 +785,9 @@ export async function runIndexer(
   onProgress?.({ phase: 'done', progress: 100, total, current: total, skipped })
 }
 
+/** task JSON 檔大小上限（1MB）。超過視為異常（symlink 至 /dev/zero、誤寫等），跳過避免 OOM。 */
+const MAX_TASK_FILE_BYTES = 1 * 1024 * 1024
+
 /**
  * Task scanning phase：對所有 main session 掃描對應的 ~/.claude/tasks/{sessionId}/，
  * 用 per-file mtime 增量比對，變動者重新 parse 並 upsert 進 session_tasks。
@@ -792,9 +795,6 @@ export async function runIndexer(
  * 不掛 FK 到 sessions：tasks 是 ~/.claude/projects 的 sibling source，獨立生命週期
  * 由本 phase 統一管理。stale cleanup（DB 有但磁碟沒了）在 v1 不處理。
  */
-/** task JSON 檔大小上限（1MB）。超過視為異常（symlink 至 /dev/zero、誤寫等），跳過避免 OOM。 */
-const MAX_TASK_FILE_BYTES = 1 * 1024 * 1024
-
 async function runTaskScanning(
   db: Database,
   projects: Awaited<ReturnType<typeof scanProjects>>,

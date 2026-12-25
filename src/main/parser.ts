@@ -277,7 +277,7 @@ export function parseLine(line: string): ParsedLine | null {
     contentText = cleaned || null
   }
 
-  // Attribution（頂層欄位，非 message 內；length cap 對齊 uuid/requestId guard）
+  // Attribution（頂層欄位，非 message 內）
   const attributionSkill = typeof obj.attributionSkill === 'string' && obj.attributionSkill.length <= MAX_ATTRIBUTION_LENGTH ? obj.attributionSkill : null
   const attributionPlugin = typeof obj.attributionPlugin === 'string' && obj.attributionPlugin.length <= MAX_ATTRIBUTION_LENGTH ? obj.attributionPlugin : null
   const attributionMcpServer = typeof obj.attributionMcpServer === 'string' && obj.attributionMcpServer.length <= MAX_ATTRIBUTION_LENGTH ? obj.attributionMcpServer : null

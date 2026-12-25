@@ -64,7 +64,7 @@ describe('createMainWindow', () => {
     expect(win.showCalls).toBe(1)
   })
 
-  // #4: 只有開發中才載入 dev server
+  // 只有開發中才載入 dev server
   it('loads the built page in a packaged app even when ELECTRON_RENDERER_URL is set', () => {
     electronState.isPackaged = true
     vi.stubEnv('ELECTRON_RENDERER_URL', 'http://localhost:5173')

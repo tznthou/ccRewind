@@ -134,7 +134,7 @@ export async function scanProjects(
 }
 
 /**
- * 掃描 session 目錄下的 subagents/*.jsonl，回傳 SubagentFile 清單。
+ * 掃描 session 目錄下的 subagents/*.jsonl，回傳掃到的 subagent 檔案。
  *
  * @param onScanFailure 掃描過程遇到非 ENOENT 錯誤時呼叫。回傳的空陣列（或缺項的
  *   陣列）本身分不出「這個 session 沒有 subagent」與「這次讀不到」，而呼叫端會拿

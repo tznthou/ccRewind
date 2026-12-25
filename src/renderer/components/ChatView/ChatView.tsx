@@ -243,7 +243,7 @@ export default function ChatView({ sessionId }: ChatViewProps) {
       setCopiedFlash(true)
       dispatch({ type: 'ANNOUNCE', message: t('a11y.announcement.sessionIdCopied') })
     } catch {
-      // Electron clipboard 偶爾失敗 (deny permission / focus issue); 沉默不打擾 SR, console 有 error 即可
+      // Electron clipboard 偶爾失敗 (deny permission / focus issue); 不通知 SR, 也不留紀錄, 按鈕只是不會變成「已複製」
     }
   }, [sessionId, dispatch, t])
 

@@ -12,18 +12,18 @@ export interface OutcomeSignals {
   testCommandRan: boolean
   /** session 最後幾輪是否仍在 Edit/Write */
   endedWithEdits: boolean
-  /** session 輪數少且無 tool_use */
+  /** 訊息很少、幾乎沒有 tool_use，而且沒有其他 outcome */
   isQuickQA: boolean
 }
 
 /** Outcome 推斷狀態 */
 export type OutcomeStatus = 'committed' | 'tested' | 'in-progress' | 'quick-qa' | null
 
-/** Session 自動摘要（heuristic v2） */
+/** Session 自動摘要（heuristic） */
 export interface SessionSummary {
   /** 結構化意圖文字（跳過 greeting，找第一句實質內容） */
   intentText: string
-  /** 動作概要（"Edit×8, 5 個檔案"） */
+  /** 動作概要（"Edit×8, 5 files"） */
   activityText: string
   /** outcome 推斷狀態 */
   outcomeStatus: OutcomeStatus
@@ -65,20 +65,20 @@ export interface SessionMeta {
   endedAt: string | null
   archived: boolean
   summaryText: string | null
-  /** 結構化意圖文字（Phase 3） */
+  /** 結構化意圖文字 */
   intentText: string | null
-  /** outcome 推斷狀態（Phase 3） */
+  /** outcome 推斷狀態 */
   outcomeStatus: OutcomeStatus
-  /** session 持續秒數（Phase 3） */
+  /** session 持續秒數 */
   durationSeconds: number | null
   /** active time（排除 >5 分鐘閒置）秒數 */
   activeDurationSeconds: number | null
-  /** 摘要引擎版本（Phase 3） */
+  /** 摘要引擎版本 */
   summaryVersion: number | null
   tags: string | null
   filesTouched: string | null
   toolsUsed: string | null
-  /** Token 彙總（Phase 2.5） */
+  /** Token 彙總 */
   totalInputTokens: number | null
   totalOutputTokens: number | null
   /** 是否曾出現 bridge-session type（remote-control 連線），indexer 推導（v23 引入） */
@@ -526,7 +526,7 @@ export interface ScannedSubagent {
   filePath: string
   fileSize: number
   fileMtime: string
-  /** 從檔名萃取的 subagent id（不含 .jsonl） */
+  /** `{parentSessionId}/{檔名去掉 .jsonl}` */
   subagentId: string
   /** 所屬的 parent session id */
   parentSessionId: string
@@ -626,9 +626,7 @@ export interface ParsedLine {
   /** 原始 content 含 <command-name>/<command-message>/<command-args>/<local-command-stdout> 任一標籤；
    *  下游（summarizer）拿它判斷此 message 是 slash command interaction 而非 user intent */
   isCommandWrapped?: boolean
-  /** message.content 內 tool_result block 標 is_error: true 的個數。
-   *  source: JSONL tool_use_result 全量輸出 boolean（true 8.6% / false 91.4%），嚴格 === true 過濾。
-   *  用途：degradation detection POC（Task 10），DB 寫入 messages.tool_error_count。 */
+  /** message.content 內 is_error 為 true 的 tool_result block 個數，存進 messages.tool_error_count。 */
   toolErrorCount?: number
   hasImage: boolean
   attributionSkill: string | null

@@ -56,7 +56,7 @@ export interface MessageInput {
   /** frame-link type 的 Artifact 連結 */
   frameUrl: string | null
   /** bridge-session type 的 bridgeSessionId。不寫進 messages 表——它是 session 層級資訊，
-   *  同一 session 的每個 bridge-session entry 帶的值都相同，由 insertSession 收斂後存進 sessions */
+   *  同一 session 的每個 bridge-session entry 帶的值都相同，由 indexSession 收斂後存進 sessions */
   bridgeSessionId: string | null
 }
 
@@ -965,7 +965,7 @@ export class Database {
     doIndex()
   }
 
-  // ── Messages ─���
+  // ── Messages ──
 
   getMessages(sessionId: string): Message[] {
     const rows = this.db.prepare(
