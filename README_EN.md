@@ -3,7 +3,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9+-3178C6.svg)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19+-61DAFB.svg)](https://reactjs.org/)
-[![Electron](https://img.shields.io/badge/Electron-41+-47848F.svg)](https://www.electronjs.org/)
+[![Electron](https://img.shields.io/badge/Electron-44-47848F.svg)](https://www.electronjs.org/)
 
 [中文](README.md)
 
@@ -104,11 +104,11 @@ Built for depth, not breadth.
 | Feature | Description |
 |---------|-------------|
 | **Data Preservation** | Automatically archives conversations when JSONL files are deleted — text, tool calls and results, and thinking all stay in the index; the base64 data in image and PDF blocks and thinking signatures are replaced with markers |
-| **Storage Management** | Inspect index DB footprint (size, session/message counts, per-project breakdown with visual bars) and manage what gets indexed via exclusion rules — exclude an entire project in one click or a date range, choosing either to keep existing data and only stop indexing new sessions, or to delete it and reclaim space. Deleting requires a checkbox acknowledgement (plus a red banner above 50% impact), with an apply-token IPC handshake closing the renderer trust-boundary gap |
+| **Storage Management** | Inspect index DB footprint (size, session/message counts, per-project breakdown with visual bars) and manage what gets indexed via exclusion rules — exclude an entire project in one click or a date range, choosing either to keep existing data and only stop indexing new sessions, or to delete it and reclaim space. A deletion reports back as soon as it is done, without waiting for background compaction to reclaim space. Deleting requires a checkbox acknowledgement (plus a red banner above 50% impact), with an apply-token IPC handshake closing the renderer trust-boundary gap |
 | **DB Compaction** | Storage page surfaces reclaimable space (`freelist × page_size` from live PRAGMA reads) with a one-click VACUUM button that releases pages left behind by SQLite DELETE. The confirm dialog spells out that compaction only reorganizes file structure and never deletes conversations. It runs in the background: keep browsing while stars, rule changes and syncs wait their turn |
 | **Image & Signature Slimming** | Flags messages that include an image directly, such as a pasted screenshot. The app never renders the base64 data of image and PDF blocks (including screenshots inside tool results) as images or documents, and never shows the encrypted signatures on thinking blocks, so that data is stored as a marker while the other fields stay, cutting the space it used to take. The v1.24.0 upgrade applies this to existing data too |
-| **Incremental Indexing** | Scans all JSONL on first launch, processes only new/modified files afterwards. Resumed sessions are automatically UUID-deduplicated, preventing duplicate messages |
-| **Auto DB Migration** | Schema changes applied automatically on startup. Upgrades that rewrite existing data make the first launch take longer, depending on the data and the machine (v1.24.0: about 8 seconds of processing on the maintainer's 1.9 GB index) |
+| **Incremental Indexing** | Scans all JSONL on first launch, processes only new/modified files afterwards. Indexing runs in a background thread. Resumed sessions are automatically UUID-deduplicated, preventing duplicate messages |
+| **Auto DB Migration** | Schema changes applied automatically on startup. Upgrades that rewrite existing data make the first launch take longer, depending on the data and the machine (v1.24.0: about 8 seconds of processing on the maintainer's 1.9 GB index). The v1.31.0 upgrade rebuilds one database index: 9–13 seconds on the maintainer's 3.2 GB index |
 
 </details>
 
@@ -261,7 +261,7 @@ graph TB
 | better-sqlite3 13 | SQLite binding | With FTS5 full-text search |
 | electron-vite 5 | Build tool | Triple build: main + preload + renderer |
 | recharts 3 | Chart library | Area, pie, donut charts (Context Budget + Dashboard) |
-| Vitest 3 | Test framework | 545 tests, run through Electron |
+| Vitest 4 | Test framework | 1367 tests, run through Electron |
 
 ---
 
@@ -287,8 +287,8 @@ ccRewind is not yet signed with an Apple Developer ID or Microsoft code-signing 
 
 ### Prerequisites
 
-- Node.js >= 20, < 23
-- pnpm >= 9
+- Node.js 22 (the version used in development and CI is in `.node-version`)
+- pnpm 11 (the exact version is `packageManager` in `package.json`)
 
 ### Install & Run
 
@@ -332,7 +332,12 @@ ccRewind/
 │   │   ├── indexer.ts         # Incremental indexer
 │   │   ├── indexerWorker.ts   # Worker thread: indexing and every database write after startup
 │   │   ├── indexerClient.ts   # Main-process interface to the worker
+│   │   ├── indexerProtocol.ts # Message format between the main process and the worker
 │   │   ├── databaseVacuum.ts  # Child process that runs VACUUM
+│   │   ├── migrations.ts      # Database schema upgrades
+│   │   ├── tokenStats.ts      # Token statistics
+│   │   ├── mainWindow.ts      # Main window creation and external links
+│   │   ├── showWhenReady.ts   # Shows the window when drawn, with a 3-second fallback timer
 │   │   ├── summarizer.ts      # Session auto-summary (heuristic)
 │   │   ├── task-parser.ts     # Tasks JSON parser (~/.claude/tasks/)
 │   │   ├── exporter.ts        # Markdown export
@@ -361,7 +366,7 @@ ccRewind/
 │   │   └── context/           # AppContext + ThemeContext + FontScaleContext (locale / theme / font scale all persisted to localStorage)
 │   └── shared/
 │       └── types.ts           # Shared types between main and renderer
-├── tests/                     # Vitest tests (641)
+├── tests/                     # Vitest tests (1367)
 ├── docs/                      # PRD / SPEC / PLAN
 ├── electron-builder.yml
 └── package.json
