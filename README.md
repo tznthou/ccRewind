@@ -3,7 +3,7 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](https://www.gnu.org/licenses/gpl-3.0)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9+-3178C6.svg)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19+-61DAFB.svg)](https://reactjs.org/)
-[![Electron](https://img.shields.io/badge/Electron-41+-47848F.svg)](https://www.electronjs.org/)
+[![Electron](https://img.shields.io/badge/Electron-44-47848F.svg)](https://www.electronjs.org/)
 
 [English](README_EN.md)
 
@@ -66,7 +66,7 @@ Claude Code 刪除 Session 後，ccRewind 會自動封存該筆對話。所有�
 | **Attribution 歸因追蹤** | 記錄每條 AI 回覆使用了哪個 Skill、Plugin、MCP Server/Tool 或 Agent——追溯「這段回答是怎麼產出的」，從結果回推決策路徑 |
 | **Session 自動摘要** | 結構化摘要引擎：意圖提取（跳過 greeting）、動作概要（Edit×8, 5 files）、outcome 推斷（committed/tested/in-progress）、20+ 條多信號標籤 |
 | **Subagent 瀏覽** | 自動掃描 `subagents/*.jsonl` 並建立索引。有 subagent 的 Session 顯示可點擊 chips（agent type + 訊息數；JSONL 未記錄 agent type 時顯示通用標籤），點擊進入後以 breadcrumb 導覽回 parent session |
-| **Tasks Panel** | 自動掃描 `~/.claude/tasks/{sessionId}/*.json` 並在 ChatView 顯示任務快照——subject、三態 status 徽章、blockedBy chips，讓你看清楚 AI 在這段對話裡規劃了哪些步驟、哪幾條卡住。`(session_id, task_id)` PK 獨立於 session reindex，刪掉 session 重建時不會把任務資料一起洗掉；同一 task 以最新狀態覆寫，不保留狀態變化過程 |
+| **Tasks Panel** | 自動掃描 `~/.claude/tasks/{sessionId}/*.json` 並在 ChatView 顯示任務快照——subject、三態 status 徽章、blockedBy chips，讓你看清楚 AI 在這段對話裡規劃了哪些步驟、哪幾條卡住。`(session_id, task_id)` PK 獨立於 session reindex，重新索引不會洗掉任務資料；在儲存管理選「刪除資料」會連任務一起刪；同一 task 以最新狀態覆寫，不保留狀態變化過程 |
 
 </details>
 
@@ -104,11 +104,11 @@ Claude Code 刪除 Session 後，ccRewind 會自動封存該筆對話。所有�
 | 功能 | 說明 |
 |------|------|
 | **資料保全** | JSONL 被刪除時自動封存對話：文字、工具呼叫與結果、思考過程都會留在索引裡；圖片與 PDF 區塊的 base64 資料、思考簽章則以標記取代 |
-| **儲存管理** | 檢視索引資料庫佔用（DB 大小、Session/Message 數、專案佔比視覺化 bar），以排除規則管理索引範圍——一鍵排除整個專案或依日期範圍排除，可選擇保留既有資料、只停止之後的索引，或連既有資料一起刪除以釋放空間；刪除走雙重確認（checkbox + >50% 紅色警告 banner），IPC 層 apply-token handshake 防 renderer 繞過 |
+| **儲存管理** | 檢視索引資料庫佔用（DB 大小、Session/Message 數、專案佔比視覺化 bar），以排除規則管理索引範圍——一鍵排除整個專案或依日期範圍排除，可選擇保留既有資料、只停止之後的索引，或連既有資料一起刪除以釋放空間；刪完就回報，不必等背景壓縮資料庫來釋放空間；刪除走雙重確認（checkbox + >50% 紅色警告 banner），IPC 層 apply-token handshake 防 renderer 繞過 |
 | **DB 壓縮** | Storage 頁顯示可回收空間（freelist × page_size，PRAGMA 即時讀取），一鍵 VACUUM 釋放 SQLite DELETE 留下的 free pages，確認對話框明確標示僅重組檔案結構不刪資料。壓縮在背景進行，期間照常瀏覽；加星號、改排除規則與同步會等它做完 |
 | **圖片與簽章瘦身** | 偵測訊息中直接附帶的圖片（例如貼上的截圖）並標記該則訊息。圖片與 PDF 區塊的 base64 資料（含工具結果裡的截圖）app 不會顯示成圖片或 PDF，thinking 的加密簽章也不顯示，所以儲存時把這些資料換成標記、其餘欄位保留，減少它們佔用的空間；v1.24.0 升級時既有資料也一併處理 |
-| **增量索引** | 首次啟動掃描所有 JSONL，後續僅處理新增/修改的檔案。Resumed session 自動 UUID 去重，不產生重複訊息 |
-| **DB 自動遷移** | schema 變更時自動升級；需要改寫既有資料的升級會拉長第一次開啟的時間，依資料量與電腦而異（v1.24.0 在維護者 1.9 GB 的索引上處理約 8 秒） |
+| **增量索引** | 首次啟動掃描所有 JSONL，後續僅處理新增/修改的檔案；索引在背景執行緒進行。Resumed session 自動 UUID 去重，不產生重複訊息 |
+| **DB 自動遷移** | schema 變更時自動升級；需要改寫既有資料的升級會拉長第一次開啟的時間，依資料量與電腦而異（v1.24.0 在維護者 1.9 GB 的索引上處理約 8 秒）。v1.31.0 的升級會重建一個資料庫索引，在維護者 3.2 GB 的索引上是 9–13 秒 |
 
 </details>
 
@@ -261,7 +261,7 @@ graph TB
 | better-sqlite3 13 | SQLite binding | 含 FTS5 全文搜尋 |
 | recharts 3 | 圖表庫 | 面積圖、圓餅圖、甜甜圈圖（Context Budget + Dashboard） |
 | electron-vite 5 | 建構工具 | main + preload + renderer 三路建構 |
-| Vitest 3 | 測試框架 | 545 個測試，透過 Electron 執行 |
+| Vitest 4 | 測試框架 | 1367 個測試，透過 Electron 執行 |
 
 ---
 
@@ -287,8 +287,8 @@ ccRewind 尚未取得 Apple Developer ID / Microsoft 程式碼簽章，首次執
 
 ### 環境需求
 
-- Node.js >= 20, < 23
-- pnpm >= 9
+- Node.js 22（開發與 CI 用的版本見 `.node-version`）
+- pnpm 11（確切版本見 `package.json` 的 `packageManager`）
 
 ### 安裝與啟動
 
@@ -332,7 +332,12 @@ ccRewind/
 │   │   ├── indexer.ts         # 增量索引器
 │   │   ├── indexerWorker.ts   # worker 執行緒：索引與啟動後的所有資料庫寫入
 │   │   ├── indexerClient.ts   # 主程序呼叫 worker 的介面
+│   │   ├── indexerProtocol.ts # 主程序與 worker 之間的訊息格式
 │   │   ├── databaseVacuum.ts  # 執行 VACUUM 的子程序
+│   │   ├── migrations.ts      # 資料庫 schema 升級
+│   │   ├── tokenStats.ts      # Token 統計
+│   │   ├── mainWindow.ts      # 主視窗的建立與外部連結
+│   │   ├── showWhenReady.ts   # 畫面畫好時顯示視窗，另設 3 秒備援計時器
 │   │   ├── summarizer.ts      # 結構化摘要引擎（意圖提取 + outcome 推斷 + 多信號標籤 + session_files）
 │   │   ├── task-parser.ts     # Tasks JSON 解析器（~/.claude/tasks/）
 │   │   ├── exporter.ts        # Markdown 匯出
@@ -361,7 +366,7 @@ ccRewind/
 │   │   └── context/           # AppContext + ThemeContext + FontScaleContext（語言／主題／字級皆 localStorage 持久化）
 │   └── shared/
 │       └── types.ts           # 主程序與渲染程序共用型別
-├── tests/                     # Vitest 測試（641 個）
+├── tests/                     # Vitest 測試（1367 個）
 ├── docs/                      # PRD / SPEC / PLAN
 ├── electron-builder.yml
 └── package.json

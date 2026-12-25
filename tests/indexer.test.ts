@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import path from 'node:path'
 import os from 'node:os'
-import { mkdtemp, rm, mkdir, writeFile, chmod, readFile, readdir, stat, utimes } from 'node:fs/promises'
+import { mkdtemp, rm, mkdir, writeFile, chmod, readFile, readdir, stat, symlink, utimes } from 'node:fs/promises'
 import { Database } from '../src/main/database'
 import { runIndexer, deduplicateTokensByRequestId, readFirstTimestamp, matchesExclusionRule, markAbandonedBranches, resolveNearestVersions, type ProgressCallback } from '../src/main/indexer'
 import { SUMMARY_VERSION } from '../src/main/summarizer'
@@ -1100,6 +1100,73 @@ describe('matchesExclusionRule', () => {
   })
 })
 
+// ── runIndexer × session_tasks ──
+
+describe('runIndexer — tasks when sessions are deleted or re-indexed', () => {
+  const userLine = (sessionId: string, n: number): object => ({
+    type: 'user', uuid: `${sessionId}-u${n}`, timestamp: `2024-06-01T10:00:0${n}.000Z`, sessionId,
+    message: { role: 'user', content: `message ${n}` },
+  })
+
+  /** 寫一個 task 檔，回傳它的路徑 */
+  async function writeTask(sessionId: string, subject: string): Promise<string> {
+    const dir = path.join(tasksDir, sessionId)
+    await mkdir(dir, { recursive: true })
+    const filePath = path.join(dir, '1.json')
+    await writeFile(filePath, JSON.stringify({ id: '1', subject, status: 'pending', blocks: [], blockedBy: [] }))
+    return filePath
+  }
+
+  const subjects = (sessionId: string): string[] => db.getSessionTasks(sessionId).map(t => t.subject)
+
+  it('after a delete rule is removed, re-indexing restores only the tasks whose files are still on disk', async () => {
+    const baseDir = path.join(tmpDir, 'projects')
+    await createProject(baseDir, '-Users-task-del', {
+      'task-on-disk': [userLine('task-on-disk', 1)],
+      'task-gone': [userLine('task-gone', 1)],
+    })
+    await writeTask('task-on-disk', 'still on disk')
+    const goneFile = await writeTask('task-gone', 'gone from disk')
+    await runIndexer(db, undefined, baseDir, tasksDir)
+    expect(subjects('task-on-disk')).toEqual(['still on disk'])
+    expect(subjects('task-gone')).toEqual(['gone from disk'])
+
+    await rm(goneFile)
+    const { rule } = db.applyExclusion({ projectId: '-Users-task-del', dateFrom: null, dateTo: null })
+
+    // 規則還在：task 檔還在磁碟也不補
+    await runIndexer(db, undefined, baseDir, tasksDir)
+    expect(subjects('task-on-disk')).toEqual([])
+    expect(subjects('task-gone')).toEqual([])
+
+    db.removeExclusionRule(rule.id)
+    await runIndexer(db, undefined, baseDir, tasksDir)
+    expect(db.getMessages('task-on-disk')).toHaveLength(1)
+    expect(db.getMessages('task-gone')).toHaveLength(1)
+    expect(subjects('task-on-disk')).toEqual(['still on disk'])
+    expect(subjects('task-gone')).toEqual([])
+  })
+
+  it('re-indexing a changed session keeps its tasks, even when the task file is gone', async () => {
+    const baseDir = path.join(tmpDir, 'projects')
+    const sessionFile = path.join(baseDir, '-Users-task-keep', 'task-reindex.jsonl')
+    await createProject(baseDir, '-Users-task-keep', { 'task-reindex': [userLine('task-reindex', 1)] })
+    const taskFile = await writeTask('task-reindex', 'kept')
+    await runIndexer(db, undefined, baseDir, tasksDir)
+    const before = db.getSessionTasks('task-reindex')
+    expect(before.map(t => t.subject)).toEqual(['kept'])
+
+    // task 檔拿掉，掃描就補不回來：重新索引只要動到 task，下面一定看得出來
+    await rm(taskFile)
+    await writeFile(sessionFile, makeJsonl([userLine('task-reindex', 1), userLine('task-reindex', 2)]))
+    await utimes(sessionFile, new Date('2030-01-01T00:00:00.000Z'), new Date('2030-01-01T00:00:00.000Z'))
+    await runIndexer(db, undefined, baseDir, tasksDir)
+
+    expect(db.getMessages('task-reindex')).toHaveLength(2)
+    expect(db.getSessionTasks('task-reindex')).toEqual(before)
+  })
+})
+
 // ── runIndexer exclusion rules (integration) ──
 
 describe('runIndexer exclusion rules', () => {
@@ -2035,6 +2102,165 @@ describe('runIndexer — stale subagent handling', () => {
   })
 })
 
+describe('runIndexer — task 掃描失敗要算進 skipped', () => {
+  const projectId = '-Users-task-scan'
+  let baseDir: string
+
+  beforeEach(() => {
+    baseDir = path.join(tmpDir, 'projects')
+  })
+
+  async function createSessions(...sessionIds: string[]): Promise<void> {
+    await createProject(baseDir, projectId, Object.fromEntries(sessionIds.map(sessionId => [sessionId, [{
+      type: 'user', uuid: `${sessionId}-u1`, timestamp: '2024-06-01T10:00:00.000Z', sessionId,
+      message: { role: 'user', content: 'hello' },
+    }]])))
+  }
+
+  async function writeTask(sessionId: string, taskId: string, subject: string): Promise<string> {
+    const dir = path.join(tasksDir, sessionId)
+    await mkdir(dir, { recursive: true })
+    const filePath = path.join(dir, `${taskId}.json`)
+    await writeFile(filePath, JSON.stringify({ id: taskId, subject, status: 'pending', blocks: [], blockedBy: [] }))
+    return filePath
+  }
+
+  /** 跑一輪索引，回傳最後狀態的 skipped */
+  async function runAndCountSkipped(): Promise<number | undefined> {
+    const progresses: IndexerProgress[] = []
+    await runIndexer(db, (s) => progresses.push({ ...s }), baseDir, tasksDir)
+    return progresses.find(s => s.phase === 'done')?.skipped
+  }
+
+  const subjects = (sessionId: string): string[] => db.getSessionTasks(sessionId).map(t => t.subject)
+
+  it('一場的任務資料夾讀不到：加 1，它原本的任務不動，別場照常索引', async () => {
+    await createSessions('sess-bad', 'sess-ok')
+    await writeTask('sess-bad', '1', 'indexed earlier')
+    expect(await runAndCountSkipped()).toBe(0)
+    const before = db.getSessionTasks('sess-bad')
+    expect(before.map(t => t.subject)).toEqual(['indexed earlier'])
+
+    // 換成同名檔案讓 readdir 回 ENOTDIR，理由同上面 subagents/ 那條
+    await rm(path.join(tasksDir, 'sess-bad'), { recursive: true })
+    await writeFile(path.join(tasksDir, 'sess-bad'), 'not a directory')
+    await writeTask('sess-ok', '1', 'new task')
+
+    expect(await runAndCountSkipped()).toBe(1)
+    expect(db.getSessionTasks('sess-bad')).toEqual(before)
+    expect(subjects('sess-ok')).toEqual(['new task'])
+  })
+
+  it('一場的任務資料夾列得出來但進不去：算一次，不是每個檔一次', async (ctx) => {
+    await createSessions('sess-444', 'sess-ok')
+    for (const id of ['1', '2', '3']) await writeTask('sess-444', id, `task ${id}`)
+    await writeTask('sess-ok', '1', 'readable')
+    const dir = path.join(tasksDir, 'sess-444')
+    await chmod(dir, 0o444)
+    if (await stat(path.join(dir, '1.json')).then(() => true, () => false)) {
+      await chmod(dir, 0o755)
+      ctx.skip()
+    }
+
+    const skipped = await runAndCountSkipped().finally(() => chmod(dir, 0o755))
+
+    expect(skipped).toBe(1)
+    expect(subjects('sess-444')).toEqual([])
+    expect(subjects('sess-ok')).toEqual(['readable'])
+  })
+
+  it('一個任務檔讀不到：加 1，同資料夾的其他任務照常索引', async (ctx) => {
+    await createSessions('sess-file')
+    await writeTask('sess-file', '1', 'readable')
+    // 指向自己的 symlink：stat 回 ELOOP，不受執行身分影響。Windows 建 symlink 要特殊權限，建不出來就跳過
+    const loop = path.join(tasksDir, 'sess-file', '2.json')
+    await symlink(loop, loop).catch(() => ctx.skip())
+    if (await stat(loop).then(() => 'ok', (err: NodeJS.ErrnoException) => err.code) !== 'ELOOP') ctx.skip()
+
+    expect(await runAndCountSkipped()).toBe(1)
+    expect(subjects('sess-file')).toEqual(['readable'])
+  })
+
+  it('任務檔 stat 得到但內容讀不到，一樣加 1', async (ctx) => {
+    await createSessions('sess-locked')
+    const locked = await writeTask('sess-locked', '1', 'locked')
+    await chmod(locked, 0o000)
+
+    // Windows 與 root 底下 chmod 擋不住讀取，那就沒有失敗可測 —— 明講跳過，不要假綠
+    if (await readFile(locked).then(() => true, () => false)) {
+      await chmod(locked, 0o644)
+      ctx.skip()
+    }
+
+    const skipped = await runAndCountSkipped().finally(() => chmod(locked, 0o644))
+    expect(skipped).toBe(1)
+    expect(subjects('sess-locked')).toEqual([])
+  })
+
+  it('資料夾本來就不存在、檔案在掃描途中消失，都不算', async (ctx) => {
+    await createSessions('sess-none', 'sess-gone')
+    await writeTask('sess-gone', '1', 'still here')
+    // 斷掉的 symlink：readdir 列得到、stat 回 ENOENT，跟列完目錄後檔案才被刪一樣
+    await symlink(path.join(tmpDir, 'no-such-file'), path.join(tasksDir, 'sess-gone', '2.json')).catch(() => ctx.skip())
+
+    expect(await runAndCountSkipped()).toBe(0)
+    expect(subjects('sess-none')).toEqual([])
+    expect(subjects('sess-gone')).toEqual(['still here'])
+  })
+
+  it('整個任務根目錄讀不到：整輪只算一次，不是每場一次', async (ctx) => {
+    await createSessions('sess-r1', 'sess-r2', 'sess-r3')
+    await writeTask('sess-r1', '1', 'indexed earlier')
+    expect(await runAndCountSkipped()).toBe(0)
+
+    await rm(tasksDir, { recursive: true })
+    await writeFile(tasksDir, 'not a directory')
+    // 路徑中段是檔案時 POSIX 回 ENOTDIR；回 ENOENT 的平台看起來就是「不存在」，沒有失敗可測
+    const code = await readdir(path.join(tasksDir, 'sess-r1')).then(() => 'ok', (err: NodeJS.ErrnoException) => err.code)
+    if (code !== 'ENOTDIR') ctx.skip()
+
+    expect(await runAndCountSkipped()).toBe(1)
+    expect(subjects('sess-r1')).toEqual(['indexed earlier'])
+  })
+
+  // 兩種都進不去底下的資料夾；0o444 還列得出根目錄，所以「根目錄列不列得出來」不能當判準
+  for (const mode of [0o000, 0o444]) {
+    it(`任務根目錄權限是 ${mode.toString(8).padStart(3, '0')}：整輪只算一次`, async (ctx) => {
+      await createSessions('sess-p1', 'sess-p2', 'sess-p3')
+      await writeTask('sess-p1', '1', 'indexed earlier')
+      expect(await runAndCountSkipped()).toBe(0)
+
+      await chmod(tasksDir, mode)
+      if (await readdir(path.join(tasksDir, 'sess-p1')).then(() => true, () => false)) {
+        await chmod(tasksDir, 0o755)
+        ctx.skip()
+      }
+
+      const skipped = await runAndCountSkipped().finally(() => chmod(tasksDir, 0o755))
+
+      expect(skipped).toBe(1)
+      expect(subjects('sess-p1')).toEqual(['indexed earlier'])
+    })
+  }
+
+  it('任務根目錄列不出來但底下進得去：讀得到的照常索引，只算真的讀不到的那幾場', async (ctx) => {
+    await createSessions('sess-x1', 'sess-x2', 'sess-xok')
+    await writeTask('sess-xok', '1', 'reachable')
+    await writeFile(path.join(tasksDir, 'sess-x1'), 'not a directory')
+    await writeFile(path.join(tasksDir, 'sess-x2'), 'not a directory')
+    await chmod(tasksDir, 0o111)
+    if (await readdir(tasksDir).then(() => true, () => false)) {
+      await chmod(tasksDir, 0o755)
+      ctx.skip()
+    }
+
+    const skipped = await runAndCountSkipped().finally(() => chmod(tasksDir, 0o755))
+
+    expect(skipped).toBe(2)
+    expect(subjects('sess-xok')).toEqual(['reachable'])
+  })
+})
+
 describe('runIndexer — subagent 的 parent 必須先在 sessions 表裡', () => {
   // subagent_sessions.parent_session_id 有 FK 指向 sessions(id) 且 foreign_keys=ON。
   // 主迴圈每一個「掃到了但沒寫進 sessions 表」的 continue，都會讓底下的 subagent
@@ -2202,7 +2428,7 @@ describe('runIndexer — subagent 的 parent 必須先在 sessions 表裡', () =
   })
 
   it('純 replay 是預期行為，不灌大 skipped', async () => {
-    // skipped 在 UI 上的文案是「解析失敗的 session…已跳過」。resume 過的 session 每輪
+    // skipped 在 UI 上的文案是「讀不到或解析失敗的 session…已跳過」。resume 過的 session 每輪
     // 都會走這條 continue，計進去等於常態顯示假警報。
     const baseDir = path.join(tmpDir, 'projects')
     await createProject(baseDir, '-Users-replay-count', {

@@ -497,7 +497,8 @@ export interface IndexerProgress {
   progress: number
   total: number
   current: number
-  /** 本輪解析失敗而未進 DB 的項目數（session / subagent / task 檔）。
+  /** 本輪讀不到或解析失敗而未索引的項目數：project / session / subagent / task 的目錄或檔案，
+   *  一個目錄讀不到算一項，不管底下有多少檔案；過大而不讀的 task 檔也算。
    *  對「一個位元組都不會丟」的承諾來說，靜默跳過是品牌違約——
    *  數字必須浮上 UI，只寫 log 等於使用者永遠不知道。 */
   skipped: number

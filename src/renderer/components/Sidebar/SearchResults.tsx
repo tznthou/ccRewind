@@ -2,9 +2,10 @@ import { useState, useMemo, useEffect, useCallback, useRef } from 'react'
 import { useAppState, useAppDispatch } from '../../context/AppContext'
 import { useI18n } from '../../i18n/useI18n'
 import { useListboxKeyNav } from '../../hooks/useListboxKeyNav'
+import { useLoadMore } from '../../hooks/useLoadMore'
 import { formatTime, formatDateTime } from '../../utils/formatTime'
 import { renderSnippet } from '../../utils/renderSnippet'
-import SearchSyntaxHints from './SearchSyntaxHints'
+import SearchEmpty from './SearchEmpty'
 import type { SearchResult, GroupedSearchResult, Message } from '../../../shared/types'
 import styles from './SearchResults.module.css'
 
@@ -57,7 +58,6 @@ export default function SearchResults() {
   const { searchResults, searchQuery, searchHasMore, searchProjectId, searchOptions } = useAppState()
   const dispatch = useAppDispatch()
   const { t } = useI18n()
-  const [loading, setLoading] = useState(false)
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set())
   const contextCacheRef = useRef(new Map<number, { before: Message[]; after: Message[] }>())
   const [expandedContext, setExpandedContext] = useState<number | null>(null)
@@ -92,17 +92,11 @@ export default function SearchResults() {
     })
   }
 
-  const handleLoadMore = async () => {
-    setLoading(true)
-    try {
-      const page = await window.api.search(searchQuery, searchProjectId, searchResults.length, searchOptions)
-      dispatch({ type: 'APPEND_SEARCH_RESULTS', results: page.results, hasMore: page.hasMore })
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { loading, loadMore } = useLoadMore(
+    searchResults,
+    offset => window.api.search(searchQuery, searchProjectId, offset, searchOptions),
+    (page, after) => dispatch({ type: 'APPEND_SEARCH_RESULTS', after, results: page.results, hasMore: page.hasMore }),
+  )
 
   // 鍵盤導覽：扁平化 visible navigate items（collapsed group 內的 matches 排除）
   const flatItems = useMemo<FlatItem[]>(() =>
@@ -133,14 +127,7 @@ export default function SearchResults() {
   })
 
   if (searchResults.length === 0) {
-    return (
-      <div className={styles.container}>
-        <div className={styles.empty}>
-          {t('sidebar.searchResults.empty', { query: searchQuery })}
-        </div>
-        <SearchSyntaxHints variant="messages" />
-      </div>
-    )
+    return <SearchEmpty message={t('sidebar.searchResults.empty', { query: searchQuery })} variant="messages" />
   }
 
   return (
@@ -214,7 +201,7 @@ export default function SearchResults() {
         )
       })}
       {searchHasMore && (
-        <button className={styles.loadMore} onClick={handleLoadMore} disabled={loading}>
+        <button className={styles.loadMore} onClick={loadMore} disabled={loading}>
           {loading ? t('common.loading') : t('common.loadMore')}
         </button>
       )}

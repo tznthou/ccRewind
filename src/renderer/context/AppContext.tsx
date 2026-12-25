@@ -33,8 +33,9 @@ export type AppAction =
   | { type: 'CLEAR_SESSION' }
   | { type: 'SET_SEARCH'; query: string; results: SearchResult[]; hasMore: boolean; projectId: string | null; options?: SearchOptions }
   | { type: 'SET_SESSION_SEARCH'; query: string; results: SessionSearchResult[]; hasMore: boolean; projectId: string | null; options?: SearchOptions }
-  | { type: 'APPEND_SEARCH_RESULTS'; results: SearchResult[]; hasMore: boolean }
-  | { type: 'APPEND_SESSION_SEARCH_RESULTS'; results: SessionSearchResult[]; hasMore: boolean }
+  // after：這一頁要接在哪份清單後面（送出請求當時 state 裡的那個陣列）
+  | { type: 'APPEND_SEARCH_RESULTS'; after: SearchResult[]; results: SearchResult[]; hasMore: boolean }
+  | { type: 'APPEND_SESSION_SEARCH_RESULTS'; after: SessionSearchResult[]; results: SessionSearchResult[]; hasMore: boolean }
   | { type: 'CLEAR_SEARCH' }
   | { type: 'NAVIGATE_TO_SESSION'; projectId: string; sessionId: string; messageId?: number }
   | { type: 'CLEAR_TARGET_MESSAGE' }
@@ -75,9 +76,12 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return { ...state, searchQuery: action.query, searchScope: 'messages', searchResults: action.results, sessionSearchResults: [], searchHasMore: action.hasMore, searchProjectId: action.projectId, searchOptions: action.options, targetMessageId: null }
     case 'SET_SESSION_SEARCH':
       return { ...state, searchQuery: action.query, searchScope: 'sessions', sessionSearchResults: action.results, searchResults: [], searchHasMore: action.hasMore, searchProjectId: action.projectId, searchOptions: action.options, targetMessageId: null }
+    // 每次搜尋都會換新陣列，所以比對參照就認得出清單換過了（同字重搜也算），晚到的舊頁整個丟掉
     case 'APPEND_SEARCH_RESULTS':
+      if (action.after !== state.searchResults) return state
       return { ...state, searchResults: [...state.searchResults, ...action.results], searchHasMore: action.hasMore }
     case 'APPEND_SESSION_SEARCH_RESULTS':
+      if (action.after !== state.sessionSearchResults) return state
       return { ...state, sessionSearchResults: [...state.sessionSearchResults, ...action.results], searchHasMore: action.hasMore }
     case 'CLEAR_SEARCH':
       return { ...state, searchQuery: '', searchScope: 'messages', searchResults: [], sessionSearchResults: [], searchHasMore: false, searchProjectId: null, searchOptions: undefined, targetMessageId: null }

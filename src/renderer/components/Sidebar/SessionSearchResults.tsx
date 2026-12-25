@@ -1,10 +1,10 @@
-import { useState } from 'react'
 import { useAppState, useAppDispatch } from '../../context/AppContext'
 import { useI18n } from '../../i18n/useI18n'
 import { useListboxKeyNav } from '../../hooks/useListboxKeyNav'
+import { useLoadMore } from '../../hooks/useLoadMore'
 import { formatDateTime } from '../../utils/formatTime'
 import { renderSnippet } from '../../utils/renderSnippet'
-import SearchSyntaxHints from './SearchSyntaxHints'
+import SearchEmpty from './SearchEmpty'
 import type { SessionSearchResult } from '../../../shared/types'
 import styles from './SearchResults.module.css'
 
@@ -12,19 +12,12 @@ export default function SessionSearchResults() {
   const { sessionSearchResults, searchQuery, searchHasMore, searchProjectId, searchOptions } = useAppState()
   const dispatch = useAppDispatch()
   const { t } = useI18n()
-  const [loading, setLoading] = useState(false)
 
-  const handleLoadMore = async () => {
-    setLoading(true)
-    try {
-      const page = await window.api.searchSessions(searchQuery, searchProjectId, sessionSearchResults.length, searchOptions)
-      dispatch({ type: 'APPEND_SESSION_SEARCH_RESULTS', results: page.results, hasMore: page.hasMore })
-    } catch {
-      // ignore
-    } finally {
-      setLoading(false)
-    }
-  }
+  const { loading, loadMore } = useLoadMore(
+    sessionSearchResults,
+    offset => window.api.searchSessions(searchQuery, searchProjectId, offset, searchOptions),
+    (page, after) => dispatch({ type: 'APPEND_SESSION_SEARCH_RESULTS', after, results: page.results, hasMore: page.hasMore }),
+  )
 
   const { listboxProps, getOptionProps, isActive, setActiveIndex } = useListboxKeyNav<SessionSearchResult>({
     items: sessionSearchResults,
@@ -34,14 +27,7 @@ export default function SessionSearchResults() {
   })
 
   if (sessionSearchResults.length === 0) {
-    return (
-      <div className={styles.container}>
-        <div className={styles.empty}>
-          {t('sidebar.sessionSearchResults.empty', { query: searchQuery })}
-        </div>
-        <SearchSyntaxHints variant="sessions" />
-      </div>
-    )
+    return <SearchEmpty message={t('sidebar.sessionSearchResults.empty', { query: searchQuery })} variant="sessions" />
   }
 
   return (
@@ -84,7 +70,7 @@ export default function SessionSearchResults() {
         )
       })}
       {searchHasMore && (
-        <button className={styles.loadMore} onClick={handleLoadMore} disabled={loading}>
+        <button className={styles.loadMore} onClick={loadMore} disabled={loading}>
           {loading ? t('common.loading') : t('common.loadMore')}
         </button>
       )}

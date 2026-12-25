@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import path from 'node:path'
 import os from 'node:os'
+import { rmSync, symlinkSync } from 'node:fs'
 import { mkdtemp, rm, mkdir, writeFile, utimes } from 'node:fs/promises'
 
 // runIndexer 的檢查與寫入之間插進別的寫入會怎樣。索引與指令同在一條 worker 執行緒，指令能在任何一個 await 插隊；
@@ -8,6 +9,7 @@ import { mkdtemp, rm, mkdir, writeFile, utimes } from 'node:fs/promises'
 const hooks = vi.hoisted(() => ({
   afterParse: undefined as ((sessionId: string) => void) | undefined,
   afterSubagentScan: undefined as ((sessionId: string) => void) | undefined,
+  beforeTaskParse: undefined as ((filePath: string) => void) | undefined,
   afterTaskParse: undefined as ((filePath: string) => void) | undefined,
 }))
 
@@ -35,8 +37,10 @@ vi.mock('../src/main/task-parser', async (importOriginal) => {
   const original = await importOriginal<typeof import('../src/main/task-parser')>()
   return {
     ...original,
-    parseTaskFile: async (filePath: string) => {
-      const content = await original.parseTaskFile(filePath)
+    parseTaskFile: async (...args: Parameters<typeof original.parseTaskFile>) => {
+      const [filePath] = args
+      hooks.beforeTaskParse?.(filePath)
+      const content = await original.parseTaskFile(...args)
       hooks.afterTaskParse?.(filePath)
       return content
     },
@@ -67,7 +71,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  hooks.afterParse = hooks.afterSubagentScan = hooks.afterTaskParse = undefined
+  hooks.afterParse = hooks.afterSubagentScan = hooks.beforeTaskParse = hooks.afterTaskParse = undefined
   vi.restoreAllMocks()
   other.close()
   db.close()
@@ -280,5 +284,68 @@ describe('runIndexer task scanning — the session deleted midway', () => {
     await run()
     expect(fired).toBe(true)
     expect(db.getSessionTasks('sess')).toEqual([])
+  })
+})
+
+describe('runIndexer task scanning — a task file changing midway', () => {
+  it('does not count a file that disappears between the scan and the read as skipped', async () => {
+    await writeSession('-proj', 'sess', [entry('u1', '2024-06-01T10:00:00.000Z')])
+    await mkdir(path.join(tasksDir, 'sess'), { recursive: true })
+    for (const id of ['1', '2']) {
+      await writeFile(path.join(tasksDir, 'sess', `${id}.json`), JSON.stringify({
+        id, subject: `task ${id}`, status: 'pending', blocks: [], blockedBy: [],
+      }))
+    }
+    let fired = false
+    hooks.beforeTaskParse = (filePath) => {
+      if (path.basename(filePath) !== '1.json') return
+      fired = true
+      rmSync(filePath)
+    }
+    let skipped: number | undefined
+    await runIndexer(db, (s) => { if (s.phase === 'done') skipped = s.skipped }, baseDir, tasksDir)
+    expect(fired).toBe(true)
+    expect(skipped).toBe(0)
+    expect(db.getSessionTasks('sess').map(t => t.subject)).toEqual(['task 2'])
+  })
+
+  it('counts a file that turns unreadable between the scan and the read', async (ctx) => {
+    await writeSession('-proj', 'sess', [entry('u1', '2024-06-01T10:00:00.000Z')])
+    await mkdir(path.join(tasksDir, 'sess'), { recursive: true })
+    await writeFile(path.join(tasksDir, 'sess', '1.json'), JSON.stringify({
+      id: '1', subject: 'task 1', status: 'pending', blocks: [], blockedBy: [],
+    }))
+    // 換成指向自己的 symlink：讀取與 stat 都回 ELOOP，不是 ENOENT。Windows 建不出 symlink 就跳過
+    let fired = false
+    let looped = false
+    hooks.beforeTaskParse = (filePath) => {
+      fired = true
+      rmSync(filePath)
+      try {
+        symlinkSync(filePath, filePath)
+        looped = true
+      } catch { /* 下面跳過 */ }
+    }
+    let skipped: number | undefined
+    await runIndexer(db, (s) => { if (s.phase === 'done') skipped = s.skipped }, baseDir, tasksDir)
+    expect(fired).toBe(true)
+    if (!looped) ctx.skip()
+    expect(skipped).toBe(1)
+    expect(db.getSessionTasks('sess')).toEqual([])
+  })
+
+  it('still counts a malformed file that is deleted right after it was read', async () => {
+    await writeSession('-proj', 'sess', [entry('u1', '2024-06-01T10:00:00.000Z')])
+    await mkdir(path.join(tasksDir, 'sess'), { recursive: true })
+    await writeFile(path.join(tasksDir, 'sess', '1.json'), '{not valid json')
+    let fired = false
+    hooks.afterTaskParse = (filePath) => {
+      fired = true
+      rmSync(filePath)
+    }
+    let skipped: number | undefined
+    await runIndexer(db, (s) => { if (s.phase === 'done') skipped = s.skipped }, baseDir, tasksDir)
+    expect(fired).toBe(true)
+    expect(skipped).toBe(1)
   })
 })
