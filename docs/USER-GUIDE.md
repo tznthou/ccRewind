@@ -43,7 +43,7 @@ ccRewind 提供兩種搜尋模式，在搜尋列右側的 radio 按鈕切換：
 - **可以省的地方**：只在這場真的發生過時才出現的建議，例如離開 1 小時以上讓快取過期、換模型讓快取從頭寫
 - **詳細數據**（預設收起）：總輸入、總輸出、快取命中率、模型，Token 分布圓餅圖，以及每次呼叫的輸出強度熱力條
 
-訊息列表中，每個 assistant 訊息左側會顯示色碼指示：綠色代表 cache 命中良好，紅色代表該 turn 灌入大量新 context（預算殺手），不用展開面板就能直覺發現高成本回合。
+訊息列表中，每個 assistant 訊息左側會顯示色碼指示：綠色代表 cache 命中良好，紅色代表該 turn 灌入大量新 context（預算殺手）；黑板主題改用天藍（等於綠色，省）與橘色（等於紅色，貴）。不用展開面板就能直覺發現高成本回合。
 
 Session 列表的每筆項目旁顯示 token 總量（如 1.2M），並可點擊 **Tokens** 按鈕改為依 token 消耗量排序。
 
@@ -84,6 +84,6 @@ Claude Code 的原始 JSONL（`~/.claude/projects/`）有自己的定時清理�
 - **統一確認對話框**：排除時先選處理方式——「保留資料，停止之後的索引」（預設；已索引的 session 保留並照常更新，只擋之後新的 session）或「刪除資料，並停止之後的索引」。只有選刪除才需要勾「我了解此操作不可復原」、才顯示影響比例與超過 50% 的紅色警告 banner；沒有符合的 session 時只能選保留。**無需打字輸入**，全程選擇式操作；apply 期間 backdrop / 按鈕 / 選項 / checkbox 全部 freeze，防雙擊
 - **資料庫壓縮**（v1.9.1）：排除資料後，SQLite 的檔案不會立即縮小——被刪除的頁面以 free pages 形式保留在檔案內。當「可回收空間」超過閾值（10 MB）時，儲存頁會出現「壓縮資料庫」按鈕；確認後執行 `VACUUM` 重整檔案結構（典型耗時 10-30 秒）。壓縮期間可以照常瀏覽，加星號、改排除規則與同步會等壓縮結束才生效；正在同步時，壓縮會等同步完成才開始。UI 明確標示此操作**只整理檔案佈局，不會刪除任何對話、session 或 message**，避免「可回收」一詞被誤讀為「會被清除」
 
-安全機制：IPC 層採 apply-token handshake——preview 時 main process 發出一次性 UUID token（60 秒 TTL），apply 只消費對應 token 而非任意 rule。即使 renderer 被 XSS 或 devtools script 操控，也無法繞過 UI 觸發刪除。apply 也必須明確帶上處理方式，缺漏或不認得的值一律拒絕，不會預設成刪除。
+安全機制：IPC 層採 apply-token handshake——preview 時 main process 發出一次性 UUID token（60 秒 TTL），apply 只消費對應 token 而非任意 rule。即使 renderer 被 XSS 或 devtools script 操控，也無法憑空送出 apply：必須先走過 main process 的 preview，而且只能套用那次 preview 的規則。apply 也必須明確帶上處理方式，缺漏或不認得的值一律拒絕，不會預設成刪除。
 
 Indexer 讀取規則後會自動 skip 命中的 session（避免 JSONL 還在時被 re-index 重建），只影響新 session，已索引的仍維持原有 mtime 增量更新邏輯。
