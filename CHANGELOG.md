@@ -10,17 +10,17 @@
 
 ### Changed
 
-- **補索引時畫面不再卡住**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：索引與啟動後的資料庫寫入改在背景執行緒跑。索引花的總時間沒有變短
-- **套用「刪除」型排除規則，刪完就回報**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：以前要等資料庫壓縮完，期間整個 app 沒有回應；現在空間在背景還給磁碟
-  - 已知限制：刪除後，儲存管理頁要重新進入才會顯示縮小後的大小
-- **壓縮資料庫期間可以照常瀏覽**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：加星號、改排除規則與同步會等壓縮結束才生效；正在同步時，壓縮會等同步完才開始。中途正常結束 app 會取消壓縮，不會遺失資料
-- **跨對話查重複訊息改用覆蓋索引**（[#189](https://github.com/tznthou/ccRewind/pull/189)）：資料庫升級到 schema v29，不改寫對話資料
+- **補索引時畫面不再卡住**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：索引改在背景執行緒跑。在維護者一份 3 GB 的資料庫上，補索引時主程序最長的停頓從約 620 毫秒降到 11 毫秒；索引的總時間沒有縮短
+- **套用「刪除」型排除規則，刪完就回報**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：以前要等資料庫壓縮完才回報，壓縮期間 app 會暫停回應；現在改在背景壓縮來釋放空間
+  - 已知限制：背景壓縮完成時，儲存管理頁不會自動更新大小；要等壓縮完成後重新進入，才會看到新的大小
+- **壓縮資料庫期間可以照常瀏覽**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：加星號會馬上顯示，但要等壓縮結束才寫進資料庫；改排除規則與同步也會等壓縮結束。正在同步時，壓縮會等同步完才開始。中途正常結束 app 會取消壓縮，資料庫裡的對話不受影響
+- **跨對話查重複訊息改用覆蓋索引**（[#189](https://github.com/tznthou/ccRewind/pull/189)）：資料庫升級到 schema v29。從 v1.26.1–v1.30.0 的任一版升級，只會重建這一個索引，不改寫對話資料；從更舊的版本升級，會先補跑中間各版的升級
   - ⚠️ **已有索引的人，第一次開新版會先重建這個索引，視窗會晚一點出現**，時間依資料量與電腦而異。維護者的索引（3.2 GB、約 300 萬則訊息）實測 9–13 秒
-  - 資料庫會變大，訊息越多增加越多；app 開著時還會多一個暫存檔，正常結束 app 後消失。維護者的索引多了約 103 MiB，暫存檔約 211 MiB
-  - 已知限制：磁碟空間不夠時升級不會完成，視窗也不會出現；原本的資料不變，騰出空間再開即可
+  - 新索引通常比舊的佔空間：維護者的資料庫檔多了約 103 MiB。升級時 SQLite 的 `-wal` 暫存檔也會變大（維護者的約 211 MiB），正常結束 app 後通常會消失
+  - 已知限制：磁碟空間不夠而讓這次升級失敗時，視窗不會出現，這次升級的變更會退回；騰出空間再開 app 就會重試
 - **Token 圓餅圖、儀表板的工具與標籤圓餅圖直接畫出來**（[#180](https://github.com/tznthou/ccRewind/pull/180)）：拿掉約 2 秒的進場動畫
 - **依賴更新**：Electron 從 44.10.2 更新到 44.13.3（[#181](https://github.com/tznthou/ccRewind/pull/181)、[#183](https://github.com/tznthou/ccRewind/pull/183)、[#188](https://github.com/tznthou/ccRewind/pull/188)、[#191](https://github.com/tznthou/ccRewind/pull/191)）；`@tanstack/react-virtual` 從 3.14.26 更新到 3.14.34、開發用的 vite 從 6.4.5 更新到 6.4.6（[#190](https://github.com/tznthou/ccRewind/pull/190)）；開發用的 `@types/react` 從 19.3.0 更新到 19.3.3（[#184](https://github.com/tznthou/ccRewind/pull/184)）；CI 用的 Node 從 22.23.4 更新到 22.23.5（[#185](https://github.com/tznthou/ccRewind/pull/185)）
-- **文件**：README 說明 Token Budget 的百分比與上限線是對模型的完整視窗算的，跟 Claude Code status line 的數字可能對不起來（[#186](https://github.com/tznthou/ccRewind/pull/186)）
+- **文件**：README 說明 Token Budget 裡「最長 context」的百分比與上限線以模型的完整視窗為準，不是自動壓縮的門檻，所以可能跟 Claude Code status line 的數字對不起來（[#186](https://github.com/tznthou/ccRewind/pull/186)）
 
 ### Fixed
 

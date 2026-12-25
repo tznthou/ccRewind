@@ -104,11 +104,11 @@ Claude Code 刪除 Session 後，ccRewind 會自動封存該筆對話。所有�
 | 功能 | 說明 |
 |------|------|
 | **資料保全** | JSONL 被刪除時自動封存對話：文字、工具呼叫與結果、思考過程都會留在索引裡；圖片與 PDF 區塊的 base64 資料、思考簽章則以標記取代 |
-| **儲存管理** | 檢視索引資料庫佔用（DB 大小、Session/Message 數、專案佔比視覺化 bar），以排除規則管理索引範圍——一鍵排除整個專案或依日期範圍排除，可選擇保留既有資料、只停止之後的索引，或連既有資料一起刪除以釋放空間；刪完就回報，空間在背景還給磁碟；刪除走雙重確認（checkbox + >50% 紅色警告 banner），IPC 層 apply-token handshake 防 renderer 繞過 |
+| **儲存管理** | 檢視索引資料庫佔用（DB 大小、Session/Message 數、專案佔比視覺化 bar），以排除規則管理索引範圍——一鍵排除整個專案或依日期範圍排除，可選擇保留既有資料、只停止之後的索引，或連既有資料一起刪除以釋放空間；刪完就回報，再於背景壓縮資料庫來釋放空間；刪除走雙重確認（checkbox + >50% 紅色警告 banner），IPC 層 apply-token handshake 防 renderer 繞過 |
 | **DB 壓縮** | Storage 頁顯示可回收空間（freelist × page_size，PRAGMA 即時讀取），一鍵 VACUUM 釋放 SQLite DELETE 留下的 free pages，確認對話框明確標示僅重組檔案結構不刪資料。壓縮在背景進行，期間照常瀏覽；加星號、改排除規則與同步會等它做完 |
 | **圖片與簽章瘦身** | 偵測訊息中直接附帶的圖片（例如貼上的截圖）並標記該則訊息。圖片與 PDF 區塊的 base64 資料（含工具結果裡的截圖）app 不會顯示成圖片或 PDF，thinking 的加密簽章也不顯示，所以儲存時把這些資料換成標記、其餘欄位保留，減少它們佔用的空間；v1.24.0 升級時既有資料也一併處理 |
-| **增量索引** | 首次啟動掃描所有 JSONL，後續僅處理新增/修改的檔案；在背景執行緒進行，畫面不會卡住。Resumed session 自動 UUID 去重，不產生重複訊息 |
-| **DB 自動遷移** | schema 變更時自動升級；需要改寫既有資料的升級會拉長第一次開啟的時間，依資料量與電腦而異（v1.24.0 在維護者 1.9 GB 的索引上處理約 8 秒）。v1.31.0 不改寫對話資料，但會重建一個索引，在維護者 3.2 GB 的索引上是 9–13 秒 |
+| **增量索引** | 首次啟動掃描所有 JSONL，後續僅處理新增/修改的檔案；索引在背景執行緒進行。Resumed session 自動 UUID 去重，不產生重複訊息 |
+| **DB 自動遷移** | schema 變更時自動升級；需要改寫既有資料的升級會拉長第一次開啟的時間，依資料量與電腦而異（v1.24.0 在維護者 1.9 GB 的索引上處理約 8 秒）。v1.31.0 的升級會重建一個資料庫索引，在維護者 3.2 GB 的索引上是 9–13 秒 |
 
 </details>
 
@@ -287,7 +287,7 @@ ccRewind 尚未取得 Apple Developer ID / Microsoft 程式碼簽章，首次執
 
 ### 環境需求
 
-- Node.js >= 22, < 23
+- Node.js 22（開發與 CI 用的版本見 `.node-version`）
 - pnpm 11（確切版本見 `package.json` 的 `packageManager`）
 
 ### 安裝與啟動
@@ -337,7 +337,7 @@ ccRewind/
 │   │   ├── migrations.ts      # 資料庫 schema 升級
 │   │   ├── tokenStats.ts      # Token 統計
 │   │   ├── mainWindow.ts      # 主視窗的建立與外部連結
-│   │   ├── showWhenReady.ts   # 畫面畫好才顯示視窗
+│   │   ├── showWhenReady.ts   # 畫面畫好，或最多等 3 秒，再顯示視窗
 │   │   ├── summarizer.ts      # 結構化摘要引擎（意圖提取 + outcome 推斷 + 多信號標籤 + session_files）
 │   │   ├── task-parser.ts     # Tasks JSON 解析器（~/.claude/tasks/）
 │   │   ├── exporter.ts        # Markdown 匯出
