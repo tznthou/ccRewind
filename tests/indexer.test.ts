@@ -2095,8 +2095,7 @@ describe('runIndexer — task 掃描失敗要算進 skipped', () => {
       ctx.skip()
     }
 
-    const skipped = await runAndCountSkipped()
-    await chmod(dir, 0o755)
+    const skipped = await runAndCountSkipped().finally(() => chmod(dir, 0o755))
 
     expect(skipped).toBe(1)
     expect(subjects('sess-444')).toEqual([])
@@ -2121,9 +2120,13 @@ describe('runIndexer — task 掃描失敗要算進 skipped', () => {
     await chmod(locked, 0o000)
 
     // Windows 與 root 底下 chmod 擋不住讀取，那就沒有失敗可測 —— 明講跳過，不要假綠
-    if (await readFile(locked).then(() => true, () => false)) ctx.skip()
+    if (await readFile(locked).then(() => true, () => false)) {
+      await chmod(locked, 0o644)
+      ctx.skip()
+    }
 
-    expect(await runAndCountSkipped()).toBe(1)
+    const skipped = await runAndCountSkipped().finally(() => chmod(locked, 0o644))
+    expect(skipped).toBe(1)
     expect(subjects('sess-locked')).toEqual([])
   })
 
@@ -2166,8 +2169,7 @@ describe('runIndexer — task 掃描失敗要算進 skipped', () => {
         ctx.skip()
       }
 
-      const skipped = await runAndCountSkipped()
-      await chmod(tasksDir, 0o755)
+      const skipped = await runAndCountSkipped().finally(() => chmod(tasksDir, 0o755))
 
       expect(skipped).toBe(1)
       expect(subjects('sess-p1')).toEqual(['indexed earlier'])
@@ -2185,8 +2187,7 @@ describe('runIndexer — task 掃描失敗要算進 skipped', () => {
       ctx.skip()
     }
 
-    const skipped = await runAndCountSkipped()
-    await chmod(tasksDir, 0o755)
+    const skipped = await runAndCountSkipped().finally(() => chmod(tasksDir, 0o755))
 
     expect(skipped).toBe(2)
     expect(subjects('sess-xok')).toEqual(['reachable'])

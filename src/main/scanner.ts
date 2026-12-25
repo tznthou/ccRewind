@@ -285,8 +285,3 @@ export async function isDirUnreadable(dir: string): Promise<boolean> {
     return warnUnlessMissing('cannot enter dir', dir, err)
   }
 }
-
-/** 檔案是不是已經不在了。讀不到（權限、I/O）不算不在。 */
-export async function isFileGone(filePath: string): Promise<boolean> {
-  return stat(filePath).then(() => false, (err: NodeJS.ErrnoException) => err.code === 'ENOENT')
-}

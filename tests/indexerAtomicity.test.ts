@@ -37,9 +37,10 @@ vi.mock('../src/main/task-parser', async (importOriginal) => {
   const original = await importOriginal<typeof import('../src/main/task-parser')>()
   return {
     ...original,
-    parseTaskFile: async (filePath: string) => {
+    parseTaskFile: async (...args: Parameters<typeof original.parseTaskFile>) => {
+      const [filePath] = args
       hooks.beforeTaskParse?.(filePath)
-      const content = await original.parseTaskFile(filePath)
+      const content = await original.parseTaskFile(...args)
       hooks.afterTaskParse?.(filePath)
       return content
     },
@@ -315,8 +316,10 @@ describe('runIndexer task scanning — a task file changing midway', () => {
       id: '1', subject: 'task 1', status: 'pending', blocks: [], blockedBy: [],
     }))
     // 換成指向自己的 symlink：讀取與 stat 都回 ELOOP，不是 ENOENT。Windows 建不出 symlink 就跳過
+    let fired = false
     let looped = false
     hooks.beforeTaskParse = (filePath) => {
+      fired = true
       rmSync(filePath)
       try {
         symlinkSync(filePath, filePath)
@@ -325,8 +328,24 @@ describe('runIndexer task scanning — a task file changing midway', () => {
     }
     let skipped: number | undefined
     await runIndexer(db, (s) => { if (s.phase === 'done') skipped = s.skipped }, baseDir, tasksDir)
+    expect(fired).toBe(true)
     if (!looped) ctx.skip()
     expect(skipped).toBe(1)
     expect(db.getSessionTasks('sess')).toEqual([])
+  })
+
+  it('still counts a malformed file that is deleted right after it was read', async () => {
+    await writeSession('-proj', 'sess', [entry('u1', '2024-06-01T10:00:00.000Z')])
+    await mkdir(path.join(tasksDir, 'sess'), { recursive: true })
+    await writeFile(path.join(tasksDir, 'sess', '1.json'), '{not valid json')
+    let fired = false
+    hooks.afterTaskParse = (filePath) => {
+      fired = true
+      rmSync(filePath)
+    }
+    let skipped: number | undefined
+    await runIndexer(db, (s) => { if (s.phase === 'done') skipped = s.skipped }, baseDir, tasksDir)
+    expect(fired).toBe(true)
+    expect(skipped).toBe(1)
   })
 })

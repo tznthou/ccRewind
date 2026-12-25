@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import type { ExclusionRule, IndexerProgress, ParsedLine, ParsedSession, ScannedTask, ParsedTaskContent } from '../shared/types'
 import { localDateOf } from '../shared/localDate'
 import type { Database, MessageInput } from './database'
-import { scanProjects, scanSubagents, scanTasks, isDirUnreadable, isFileGone, DEFAULT_BASE_DIR, DEFAULT_TASKS_BASE_DIR } from './scanner'
+import { scanProjects, scanSubagents, scanTasks, isDirUnreadable, DEFAULT_BASE_DIR, DEFAULT_TASKS_BASE_DIR } from './scanner'
 import { logSafe, logSafeError } from './logSafe'
 import { parseSession } from './parser'
 import { parseTaskFile } from './task-parser'
@@ -843,12 +843,13 @@ async function runTaskScanning(
           continue
         }
 
-        const content = await parseTaskFile(task.filePath)
+        let missing = false
+        const content = await parseTaskFile(task.filePath, () => { missing = true })
         if (!content) {
           // 掃到之後才被刪掉的檔案不是讀取失敗，跟掃描層的 ENOENT 一樣不算
-          if (await isFileGone(task.filePath)) continue
+          if (missing) continue
           skipped++
-          console.warn(`[indexer] task ${logSafe(key)} not indexed (unparsable): ${logSafe(task.filePath)}`)
+          console.warn(`[indexer] task ${logSafe(key)} not indexed (unreadable or unparsable): ${logSafe(task.filePath)}`)
           continue
         }
 
