@@ -64,7 +64,7 @@ describe('renderer 不用 data: 圖', () => {
 
   it('抓得到 spike 的原文與各種引號、空白、JSX 寫法；一般網址、相對路徑、變數與註解不算', () => {
     expect(at(dataImageRefs([
-      // spike/board-theme-pages:src/renderer/components/Sidebar/Sidebar.module.css:546 的開頭（原文帶引號）
+      // 黑板主題 spike（f435aaa，沒合併、分支已刪）Sidebar.module.css 的 .sessionItem.selected 那條 background 的開頭（原文帶引號）
       { file: 'a.module.css', text: `.x {\n  background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 100'>") no-repeat;\n}` },
       { file: 'b.module.css', text: ".y { background-image: url( 'data:image/png;base64,AAAA' ); }\n.z { background: url(DATA:image/gif;base64,R0lG); }" },
       { file: 'C.tsx', text: '<img src="data:image/png;base64,AAAA" />\n<img src=\'data:image/png;base64,AAAA\' />\n<img src={`data:image/svg+xml,${svg}`} />' },

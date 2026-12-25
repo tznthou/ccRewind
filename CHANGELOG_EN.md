@@ -7,6 +7,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.31.0] - 2026-12-26
+
+### Changed
+
+- **The window no longer freezes while the index catches up** ([#193](https://github.com/tznthou/ccRewind/pull/193)): indexing now runs in a background thread. On a 3 GB copy of the maintainer's database, the longest main-process stall while indexing went from about 620 ms to 11 ms; total indexing time did not get shorter
+- **Applying a "delete" exclusion rule reports back as soon as the data is deleted** ([#193](https://github.com/tznthou/ccRewind/pull/193)): previously, the app waited for the compaction attempt to finish, whether or not it succeeded, before reporting back and was unresponsive during compaction. The app now schedules background database compaction to reclaim space after deletion
+  - Known limit: the storage page does not update the size by itself when the background compaction finishes; open the page again after that to see the new size
+- **You can keep browsing while the database is compacted** ([#193](https://github.com/tznthou/ccRewind/pull/193)): a star shows at once but is saved to the database only when compaction ends; exclusion rule changes and syncs also wait until then. If a sync is running, compaction starts after it. Quitting the app normally partway cancels the compaction and does not affect the conversations in the database
+- **Looking up duplicate messages across sessions now uses a covering index** ([#189](https://github.com/tznthou/ccRewind/pull/189)): the database moves to schema v29. Upgrading from any version between v1.26.1 and v1.30.0 only rebuilds this one index and does not rewrite conversation data; upgrading from an older version first runs the upgrades of the versions in between
+  - ⚠️ **If you already have an index, the first launch of this version rebuilds this database index first, so the window appears later**; how long depends on the amount of data and the machine. On the maintainer's index (3.2 GB, about 3 million messages) it took 9–13 seconds
+  - The new index usually takes more space than the old one: the maintainer's database file grew by about 103 MiB. SQLite's temporary `-wal` file can also grow during the upgrade (to about 211 MiB for the maintainer) and usually goes away once you quit the app normally
+  - Known limit: if this upgrade fails because the disk is too full, no window appears and this upgrade's changes are rolled back; free up some space and open the app again to retry
+- **The token pie, and the dashboard's tool and tag pies, are drawn at once** ([#180](https://github.com/tznthou/ccRewind/pull/180)): the entry animation of about 2 seconds is gone
+- **Dependency updates**: Electron from 44.10.2 to 44.13.3 ([#181](https://github.com/tznthou/ccRewind/pull/181), [#183](https://github.com/tznthou/ccRewind/pull/183), [#188](https://github.com/tznthou/ccRewind/pull/188), [#191](https://github.com/tznthou/ccRewind/pull/191)); `@tanstack/react-virtual` from 3.14.26 to 3.14.34, and vite, used for development, from 6.4.5 to 6.4.6 ([#190](https://github.com/tznthou/ccRewind/pull/190)); `@types/react`, used for development, from 19.3.0 to 19.3.3 ([#184](https://github.com/tznthou/ccRewind/pull/184)); Node, used in CI, from 22.23.4 to 22.23.5 ([#185](https://github.com/tznthou/ccRewind/pull/185))
+- **Documentation**: the README explains that the "Longest context" percentage uses an inferred full window and the chart offers 200K and 1M reference lines. Neither uses the auto-compact threshold, so the figures may differ from Claude Code's status line ([#186](https://github.com/tznthou/ccRewind/pull/186))
+
+### Fixed
+
+- **No more sideways scrolling in narrow windows** ([#187](https://github.com/tznthou/ccRewind/pull/187)): in a conversation with the Token Budget details open, and on the dashboard with the window at its narrowest (800px)
+  - Trade-off: when a narrow window has no room for every cell, the output intensity heat bar merges adjacent calls into one cell that shows only the call with the most output; the others cannot be hovered
+
 ## [1.30.0] - 2026-11-09
 
 ### Added
