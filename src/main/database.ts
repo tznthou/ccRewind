@@ -2049,7 +2049,7 @@ export class Database {
     })
   }
 
-  /** 批次刪除 sessions（含 FTS sync、messages、session_files、subagent_sessions）*/
+  /** 批次刪除 sessions（含 FTS sync、messages、session_files、subagent_sessions、session_stars、session_tasks）*/
   private deleteSessionsBatch(allSessionIds: string[], parentSessionIds: string[]): void {
     if (allSessionIds.length === 0) return
     this.deleteSessionsFromFts(allSessionIds)
@@ -2058,6 +2058,7 @@ export class Database {
       this.db.prepare(`DELETE FROM session_files WHERE session_id IN (${ph})`).run(...chunk)
       this.db.prepare(`DELETE FROM subagent_sessions WHERE id IN (${ph})`).run(...chunk)
       this.db.prepare(`DELETE FROM session_stars WHERE session_id IN (${ph})`).run(...chunk)
+      this.db.prepare(`DELETE FROM session_tasks WHERE session_id IN (${ph})`).run(...chunk)
     })
     this.chunkedIn(parentSessionIds, (ph, chunk) => {
       this.db.prepare(`DELETE FROM subagent_sessions WHERE parent_session_id IN (${ph})`).run(...chunk)
