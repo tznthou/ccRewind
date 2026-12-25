@@ -104,7 +104,7 @@ Built for depth, not breadth.
 | Feature | Description |
 |---------|-------------|
 | **Data Preservation** | Automatically archives conversations when JSONL files are deleted — text, tool calls and results, and thinking all stay in the index; the base64 data in image and PDF blocks and thinking signatures are replaced with markers |
-| **Storage Management** | Inspect index DB footprint (size, session/message counts, per-project breakdown with visual bars) and manage what gets indexed via exclusion rules — exclude an entire project in one click or a date range, choosing either to keep existing data and only stop indexing new sessions, or to delete it and reclaim space. A deletion reports back as soon as it is done, then the database is compacted in the background to free the space. Deleting requires a checkbox acknowledgement (plus a red banner above 50% impact), with an apply-token IPC handshake closing the renderer trust-boundary gap |
+| **Storage Management** | Inspect index DB footprint (size, session/message counts, per-project breakdown with visual bars) and manage what gets indexed via exclusion rules — exclude an entire project in one click or a date range, choosing either to keep existing data and only stop indexing new sessions, or to delete it and reclaim space. A deletion reports back as soon as it is done, without waiting for background compaction to reclaim space. Deleting requires a checkbox acknowledgement (plus a red banner above 50% impact), with an apply-token IPC handshake closing the renderer trust-boundary gap |
 | **DB Compaction** | Storage page surfaces reclaimable space (`freelist × page_size` from live PRAGMA reads) with a one-click VACUUM button that releases pages left behind by SQLite DELETE. The confirm dialog spells out that compaction only reorganizes file structure and never deletes conversations. It runs in the background: keep browsing while stars, rule changes and syncs wait their turn |
 | **Image & Signature Slimming** | Flags messages that include an image directly, such as a pasted screenshot. The app never renders the base64 data of image and PDF blocks (including screenshots inside tool results) as images or documents, and never shows the encrypted signatures on thinking blocks, so that data is stored as a marker while the other fields stay, cutting the space it used to take. The v1.24.0 upgrade applies this to existing data too |
 | **Incremental Indexing** | Scans all JSONL on first launch, processes only new/modified files afterwards. Indexing runs in a background thread. Resumed sessions are automatically UUID-deduplicated, preventing duplicate messages |
@@ -337,7 +337,7 @@ ccRewind/
 │   │   ├── migrations.ts      # Database schema upgrades
 │   │   ├── tokenStats.ts      # Token statistics
 │   │   ├── mainWindow.ts      # Main window creation and external links
-│   │   ├── showWhenReady.ts   # Shows the window once drawn, or after 3 seconds at most
+│   │   ├── showWhenReady.ts   # Shows the window when drawn, with a 3-second fallback timer
 │   │   ├── summarizer.ts      # Session auto-summary (heuristic)
 │   │   ├── task-parser.ts     # Tasks JSON parser (~/.claude/tasks/)
 │   │   ├── exporter.ts        # Markdown export
