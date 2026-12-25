@@ -6,6 +6,27 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本號遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [1.31.0] - 2026-12-26
+
+### Changed
+
+- **補索引時畫面不再卡住**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：索引改在背景執行緒跑。在維護者一份 3 GB 的資料庫上，補索引時主程序最長的停頓從約 620 毫秒降到 11 毫秒；索引的總時間沒有縮短
+- **套用「刪除」型排除規則，刪完就回報**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：以前要等資料庫壓縮結束（不論成功或失敗）才回報，壓縮期間 app 會暫停回應；現在刪完就安排在背景壓縮資料庫來釋放空間
+  - 已知限制：背景壓縮完成時，儲存管理頁不會自動更新大小；壓縮完成後可以重新進入該頁查看
+- **壓縮資料庫期間可以照常瀏覽**（[#193](https://github.com/tznthou/ccRewind/pull/193)）：加星號會馬上顯示，但要等壓縮結束才寫進資料庫；改排除規則與同步也會等壓縮結束。正在同步時，壓縮會等同步完才開始。中途正常結束 app 會取消壓縮，資料庫裡的對話不受影響
+- **跨對話查重複訊息改用覆蓋索引**（[#189](https://github.com/tznthou/ccRewind/pull/189)）：資料庫升級到 schema v29。從 v1.26.1–v1.30.0 的任一版升級，只會重建這一個索引，不改寫對話資料；從更舊的版本升級，會先補跑中間各版的升級
+  - ⚠️ **已有索引的人，第一次開新版會先重建這個索引，視窗會晚一點出現**，時間依資料量與電腦而異。維護者的索引（3.2 GB、約 300 萬則訊息）實測 9–13 秒
+  - 新索引通常比舊的佔空間：維護者的資料庫檔多了約 103 MiB。升級時 SQLite 的 `-wal` 暫存檔也可能變大（維護者的約 211 MiB），正常結束 app 後通常會消失
+  - 已知限制：磁碟空間不夠而讓這次升級失敗時，視窗不會出現，這次升級的變更會退回；騰出空間再開 app 就會重試
+- **Token 圓餅圖、儀表板的工具與標籤圓餅圖直接畫出來**（[#180](https://github.com/tznthou/ccRewind/pull/180)）：拿掉約 2 秒的進場動畫
+- **依賴更新**：Electron 從 44.10.2 更新到 44.13.3（[#181](https://github.com/tznthou/ccRewind/pull/181)、[#183](https://github.com/tznthou/ccRewind/pull/183)、[#188](https://github.com/tznthou/ccRewind/pull/188)、[#191](https://github.com/tznthou/ccRewind/pull/191)）；`@tanstack/react-virtual` 從 3.14.26 更新到 3.14.34、開發用的 vite 從 6.4.5 更新到 6.4.6（[#190](https://github.com/tznthou/ccRewind/pull/190)）；開發用的 `@types/react` 從 19.3.0 更新到 19.3.3（[#184](https://github.com/tznthou/ccRewind/pull/184)）；CI 用的 Node 從 22.23.4 更新到 22.23.5（[#185](https://github.com/tznthou/ccRewind/pull/185)）
+- **文件**：README 說明「最長 context」的百分比以推定的完整視窗計算，圖表上限線可選 200K 或 1M；兩者都不是自動壓縮的門檻，因此可能跟 Claude Code status line 的數字對不起來（[#186](https://github.com/tznthou/ccRewind/pull/186)）
+
+### Fixed
+
+- **窄視窗不再水平捲動**（[#187](https://github.com/tznthou/ccRewind/pull/187)）：展開 Token Budget 詳細數據的對話頁，以及視窗縮到最窄（800px）時的儀表板
+  - 代價：窄視窗放不下時，輸出強度熱力條會把相鄰的呼叫併成一格，只顯示其中輸出最多的那次，其他次滑鼠停不到
+
 ## [1.30.0] - 2026-11-09
 
 ### Added
