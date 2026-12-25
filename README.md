@@ -66,7 +66,7 @@ Claude Code 刪除 Session 後，ccRewind 會自動封存該筆對話。所有�
 | **Attribution 歸因追蹤** | 記錄每條 AI 回覆使用了哪個 Skill、Plugin、MCP Server/Tool 或 Agent——追溯「這段回答是怎麼產出的」，從結果回推決策路徑 |
 | **Session 自動摘要** | 結構化摘要引擎：意圖提取（跳過 greeting）、動作概要（Edit×8, 5 files）、outcome 推斷（committed/tested/in-progress）、20+ 條多信號標籤 |
 | **Subagent 瀏覽** | 自動掃描 `subagents/*.jsonl` 並建立索引。有 subagent 的 Session 顯示可點擊 chips（agent type + 訊息數；JSONL 未記錄 agent type 時顯示通用標籤），點擊進入後以 breadcrumb 導覽回 parent session |
-| **Tasks Panel** | 自動掃描 `~/.claude/tasks/{sessionId}/*.json` 並在 ChatView 顯示任務快照——subject、三態 status 徽章、blockedBy chips，讓你看清楚 AI 在這段對話裡規劃了哪些步驟、哪幾條卡住。`(session_id, task_id)` PK 獨立於 session reindex，刪掉 session 重建時不會把任務資料一起洗掉；同一 task 以最新狀態覆寫，不保留狀態變化過程 |
+| **Tasks Panel** | 自動掃描 `~/.claude/tasks/{sessionId}/*.json` 並在 ChatView 顯示任務快照——subject、三態 status 徽章、blockedBy chips，讓你看清楚 AI 在這段對話裡規劃了哪些步驟、哪幾條卡住。`(session_id, task_id)` PK 獨立於 session reindex，重新索引不會洗掉任務資料；在儲存管理選「刪除資料」會連任務一起刪；同一 task 以最新狀態覆寫，不保留狀態變化過程 |
 
 </details>
 

@@ -791,6 +791,7 @@ export async function runIndexer(
  *
  * 不掛 FK 到 sessions：tasks 是 ~/.claude/projects 的 sibling source，獨立生命週期
  * 由本 phase 統一管理。stale cleanup（DB 有但磁碟沒了）在 v1 不處理。
+ * 唯一的例外是使用者刪除 session：Database.deleteSessionsBatch 會連它的 task 一起刪。
  */
 /** task JSON 檔大小上限（1MB）。超過視為異常（symlink 至 /dev/zero、誤寫等），跳過避免 OOM。 */
 const MAX_TASK_FILE_BYTES = 1 * 1024 * 1024

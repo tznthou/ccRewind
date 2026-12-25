@@ -1100,6 +1100,73 @@ describe('matchesExclusionRule', () => {
   })
 })
 
+// ── runIndexer × session_tasks ──
+
+describe('runIndexer — tasks when sessions are deleted or re-indexed', () => {
+  const userLine = (sessionId: string, n: number): object => ({
+    type: 'user', uuid: `${sessionId}-u${n}`, timestamp: `2024-06-01T10:00:0${n}.000Z`, sessionId,
+    message: { role: 'user', content: `message ${n}` },
+  })
+
+  /** 寫一個 task 檔，回傳它的路徑 */
+  async function writeTask(sessionId: string, subject: string): Promise<string> {
+    const dir = path.join(tasksDir, sessionId)
+    await mkdir(dir, { recursive: true })
+    const filePath = path.join(dir, '1.json')
+    await writeFile(filePath, JSON.stringify({ id: '1', subject, status: 'pending', blocks: [], blockedBy: [] }))
+    return filePath
+  }
+
+  const subjects = (sessionId: string): string[] => db.getSessionTasks(sessionId).map(t => t.subject)
+
+  it('after a delete rule is removed, re-indexing restores only the tasks whose files are still on disk', async () => {
+    const baseDir = path.join(tmpDir, 'projects')
+    await createProject(baseDir, '-Users-task-del', {
+      'task-on-disk': [userLine('task-on-disk', 1)],
+      'task-gone': [userLine('task-gone', 1)],
+    })
+    await writeTask('task-on-disk', 'still on disk')
+    const goneFile = await writeTask('task-gone', 'gone from disk')
+    await runIndexer(db, undefined, baseDir, tasksDir)
+    expect(subjects('task-on-disk')).toEqual(['still on disk'])
+    expect(subjects('task-gone')).toEqual(['gone from disk'])
+
+    await rm(goneFile)
+    const { rule } = db.applyExclusion({ projectId: '-Users-task-del', dateFrom: null, dateTo: null })
+
+    // 規則還在：task 檔還在磁碟也不補
+    await runIndexer(db, undefined, baseDir, tasksDir)
+    expect(subjects('task-on-disk')).toEqual([])
+    expect(subjects('task-gone')).toEqual([])
+
+    db.removeExclusionRule(rule.id)
+    await runIndexer(db, undefined, baseDir, tasksDir)
+    expect(db.getMessages('task-on-disk')).toHaveLength(1)
+    expect(db.getMessages('task-gone')).toHaveLength(1)
+    expect(subjects('task-on-disk')).toEqual(['still on disk'])
+    expect(subjects('task-gone')).toEqual([])
+  })
+
+  it('re-indexing a changed session keeps its tasks, even when the task file is gone', async () => {
+    const baseDir = path.join(tmpDir, 'projects')
+    const sessionFile = path.join(baseDir, '-Users-task-keep', 'task-reindex.jsonl')
+    await createProject(baseDir, '-Users-task-keep', { 'task-reindex': [userLine('task-reindex', 1)] })
+    const taskFile = await writeTask('task-reindex', 'kept')
+    await runIndexer(db, undefined, baseDir, tasksDir)
+    const before = db.getSessionTasks('task-reindex')
+    expect(before.map(t => t.subject)).toEqual(['kept'])
+
+    // task 檔拿掉，掃描就補不回來：重新索引只要動到 task，下面一定看得出來
+    await rm(taskFile)
+    await writeFile(sessionFile, makeJsonl([userLine('task-reindex', 1), userLine('task-reindex', 2)]))
+    await utimes(sessionFile, new Date('2030-01-01T00:00:00.000Z'), new Date('2030-01-01T00:00:00.000Z'))
+    await runIndexer(db, undefined, baseDir, tasksDir)
+
+    expect(db.getMessages('task-reindex')).toHaveLength(2)
+    expect(db.getSessionTasks('task-reindex')).toEqual(before)
+  })
+})
+
 // ── runIndexer exclusion rules (integration) ──
 
 describe('runIndexer exclusion rules', () => {

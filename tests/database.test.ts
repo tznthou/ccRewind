@@ -2332,6 +2332,34 @@ describe('migration v20: session_stars table', () => {
     )
     expect(rows).toHaveLength(0)
   })
+
+  it('deleteSessionsBatch deletes the tasks of deleted sessions and keeps the others', () => {
+    for (const [sessionId, projectId] of [['task-del', 'p-task-del'], ['task-keep', 'p-task-keep']]) {
+      db.indexSession({
+        sessionId, projectId, projectDisplayName: `/${projectId}`,
+        title: 't', messageCount: 1, filePath: `/tmp/${sessionId}.jsonl`, fileSize: 1,
+        fileMtime: '2026-05-26T00:00:00.000Z', startedAt: '2026-05-26T00:00:00.000Z', endedAt: null,
+        messages: [msg({ type: 'user', role: 'user', sequence: 0 })],
+      })
+      for (const taskId of ['1', '2']) {
+        db.indexSessionTask({
+          sessionId, taskId, subject: `${sessionId} ${taskId}`, description: null, activeForm: null,
+          status: 'pending', blocks: [], blockedBy: [],
+          filePath: `/tmp/tasks/${sessionId}/${taskId}.json`, fileSize: 1, fileMtime: '2026-05-26T00:00:00.000Z',
+        })
+      }
+    }
+
+    db.applyExclusion({ projectId: 'p-task-del', dateFrom: null, dateTo: null })
+
+    const rows = db.rawAll<{ session_id: string; task_id: string }>(
+      'SELECT session_id, task_id FROM session_tasks ORDER BY session_id, task_id',
+    )
+    expect(rows).toEqual([
+      { session_id: 'task-keep', task_id: '1' },
+      { session_id: 'task-keep', task_id: '2' },
+    ])
+  })
 })
 
 describe('database maintenance (stats + compact)', () => {
