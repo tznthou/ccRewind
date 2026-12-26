@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The sync row in the sidebar no longer disappears after visiting the dashboard or Storage** ([#203](https://github.com/tznthou/ccRewind/pull/203)): it now follows the current state of the index; before, the "Sync now" button, the last sync time and the "not indexed" count were gone until the next index run finished
+- **The sync row in the sidebar no longer disappears after visiting the dashboard or Storage** ([#203](https://github.com/tznthou/ccRewind/pull/203)): it now follows the current state of the index; before, the "Sync now" button and the last sync time were gone until the next index run finished, and the "not indexed" count went with them
   - When you come back or choose another project while indexing is running, the lists the sidebar has to reload no longer wait for indexing to end; before, they could stay empty until then
 - **A conversation's task folder that cannot be read now adds to "not indexed"** ([#200](https://github.com/tznthou/ccRewind/pull/200)): before, this was only written to the developer console and the sidebar did not show it. Only main conversations whose JSONL is found in this run and that are in the database are checked; a folder that does not exist is not counted. If the check finds that the whole `~/.claude/tasks` folder cannot be entered, it counts once per run
 - **Pressing "Load more" while a new search is still running no longer mixes results of the old search into the new ones** ([#199](https://github.com/tznthou/ccRewind/pull/199))
