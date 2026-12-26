@@ -7,6 +7,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.31.2] - 2026-12-27
+
+### Fixed
+
+- **Deleting data now deletes only conversations that were in the preview** ([#206](https://github.com/tznthou/ccRewind/pull/206)): before, pressing "Confirm delete" in Storage matched the conditions again, so conversations indexed after the preview were deleted too, without having been shown. Now, if the matching conversations include any that were not in the preview, nothing is deleted and no rule is created; the dialog says why and shows the new numbers, and you tick the box and press the button again to delete
+  - Previewed conversations that gained messages or subagents since are still deleted, together with what was added; if a few are gone since the preview, the rest are deleted as usual
+  - While indexing is still adding matching conversations, you may be asked to confirm again several times; you can wait until indexing is done. A preview expires after 60 seconds, and you then need to open it again
+
 ## [1.31.1] - 2026-12-26
 
 ### Changed
