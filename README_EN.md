@@ -360,10 +360,10 @@ ccRewind/
 │   │   │   ├── LiveRegion/    # Global aria-live announcements (search results, sync status)
 │   │   │   ├── ErrorBoundary/ # Two layers: app shell and every individual message
 │   │   │   └── UpdateBanner/  # Update notification banner
-│   │   ├── hooks/             # useSession, useSessions, useProjects, useIndexerStatus, useListboxKeyNav (state machine lives in listboxKeyNav.ts)
+│   │   ├── hooks/             # useSession, useSessions, useProjects, useListboxKeyNav (state machine lives in listboxKeyNav.ts)
 │   │   ├── i18n/              # LanguageSwitcher + message catalog + useI18n (zh-TW + en)
 │   │   ├── utils/             # formatTokens, formatTime, formatDuration, pathDisplay, renderSnippet
-│   │   └── context/           # AppContext + ThemeContext + FontScaleContext (locale / theme / font scale all persisted to localStorage)
+│   │   └── context/           # AppContext + IndexerStatusContext + ThemeContext + FontScaleContext (locale / theme / font scale all persisted to localStorage)
 │   └── shared/
 │       └── types.ts           # Shared types between main and renderer
 ├── tests/                     # Vitest tests (1367)
