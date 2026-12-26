@@ -315,6 +315,7 @@ describe('write commands during a round', () => {
 
   it('a refused deletion does not start a VACUUM', async () => {
     const held = holdVacuum(built.vacuumPath, tmpDir)
+    held.release() // 只用它來數開過幾個子程序
     await writeManySessions('-drop', 3)
     const client = createClient({ vacuumPath: held.vacuumPath })
     await client.triggerIndexer()
