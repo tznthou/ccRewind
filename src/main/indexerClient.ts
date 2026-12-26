@@ -1,5 +1,5 @@
 import { Worker } from 'node:worker_threads'
-import type { ApplyExclusionResult, CompactResult, ExclusionRule, ExclusionRuleInput, IndexerProgress, IndexerStatus } from '../shared/types'
+import type { AppliedExclusion, CompactResult, ExclusionRule, ExclusionRuleInput, IndexerProgress, IndexerStatus } from '../shared/types'
 import { deserializeError, type IndexCommand, type IndexerWorkerData, type WorkerReply, type WorkerRequest, type WriteCommand, type WriteOperation, type WriteOperations } from './indexerProtocol'
 
 /**
@@ -13,7 +13,8 @@ export interface DatabaseWriter {
   setSessionStarred(sessionId: string, starred: boolean): Promise<void>
   addExclusionRule(rule: ExclusionRuleInput): Promise<ExclusionRule>
   removeExclusionRule(id: number): Promise<void>
-  applyExclusion(rule: ExclusionRuleInput): Promise<ApplyExclusionResult>
+  /** previewedSessionIds：預覽時符合的主 session。有不在名單上的就什麼都不做、回 null */
+  applyExclusion(rule: ExclusionRuleInput, previewedSessionIds: readonly string[]): Promise<AppliedExclusion | null>
   compactDatabase(): Promise<CompactResult>
   triggerIndexer(onStatus?: (status: IndexerStatus) => void): Promise<void>
 }
@@ -62,8 +63,8 @@ export class IndexerClient implements DatabaseWriter {
     return this.write('removeExclusionRule', [id])
   }
 
-  applyExclusion(rule: ExclusionRuleInput): Promise<ApplyExclusionResult> {
-    return this.write('applyExclusion', [rule])
+  applyExclusion(rule: ExclusionRuleInput, previewedSessionIds: readonly string[]): Promise<AppliedExclusion | null> {
+    return this.write('applyExclusion', [rule, previewedSessionIds])
   }
 
   /** 會等正在跑的那一輪索引結束才開始 */

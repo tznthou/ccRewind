@@ -1,7 +1,7 @@
 import BetterSqlite3 from 'better-sqlite3'
 import { mkdirSync, statSync } from 'node:fs'
 import path from 'node:path'
-import type { Project, SessionMeta, Message, MessageContext, SearchPage, SearchOptions, SessionSearchPage, SessionTokenStats, SessionFile, FileOperation, OutcomeStatus, DailyUsage, ProjectStats, DistributionItem, WorkPatterns, DailyEfficiency, WasteSession, ProjectHealth, RelatedSession, FileHistoryEntry, SubagentSession, SessionTask, ExclusionRule, ExclusionRuleInput, ExclusionMode, ExclusionPreview, StorageStats, ProjectBreakdown, DatabaseMaintenanceStats, CompactResult, ApplyExclusionResult } from '../shared/types'
+import type { Project, SessionMeta, Message, MessageContext, SearchPage, SearchOptions, SessionSearchPage, SessionTokenStats, SessionFile, FileOperation, OutcomeStatus, DailyUsage, ProjectStats, DistributionItem, WorkPatterns, DailyEfficiency, WasteSession, ProjectHealth, RelatedSession, FileHistoryEntry, SubagentSession, SessionTask, ExclusionRule, ExclusionRuleInput, ExclusionMode, ExclusionPreview, StorageStats, ProjectBreakdown, DatabaseMaintenanceStats, CompactResult, AppliedExclusion } from '../shared/types'
 import { isCalendarDate, localMidnightIso } from '../shared/localDate'
 import { migrations } from './migrations'
 import { COMPACT_SUMMARY_PREFIX, collapseDuplicateUsageRows, toolNamesPerCall, type ToolRow } from './tokenStats'
@@ -1891,7 +1891,7 @@ export class Database {
     return rows.map(mapExclusionRuleRow)
   }
 
-  /** 查規則匹配的主 session ID 與 project id（apply 用；preview 走純 aggregate 路徑）*/
+  /** 查規則匹配的主 session ID 與 project id（刪除，以及刪除前的比對用；預覽的數字走純 aggregate 路徑）*/
   private findMatchingSessionIds(rule: ExclusionRuleInput): Array<{ id: string; project_id: string }> {
     const w = this.buildExclusionWhere(rule)
     return this.db.prepare(`SELECT id, project_id FROM sessions WHERE ${w.clause}`)
@@ -1922,6 +1922,17 @@ export class Database {
       messageCount: combinedMsg,
       estimatedBytes: totalMsg > 0 ? Math.round((combinedMsg / totalMsg) * dbBytes) : 0,
     }
+  }
+
+  /**
+   * 預覽，加上數字裡算進去的主 session id：刪除時要拿來比對有沒有多出沒看過的（deleteExcluded）。
+   * 包在同一個 transaction：索引 worker 可能在兩個查詢之間 commit，id 清單就會比畫面上的數字多。
+   */
+  previewExclusionMatches(rawRule: ExclusionRuleInput): { preview: ExclusionPreview; sessionIds: string[] } {
+    return this.db.transaction(() => ({
+      preview: this.previewExclusion(rawRule),
+      sessionIds: this.findMatchingSessionIds(this.normalizeRule(rawRule)).map(s => s.id),
+    }))()
   }
 
   /**
@@ -1968,8 +1979,8 @@ export class Database {
    * app 執行期間不走這裡：索引 worker 自己呼叫 deleteExcluded，VACUUM 交給子程序（databaseVacuum）。
    * VACUUM 為「已 commit delete 後」的 best-effort 壓縮；失敗不 throw，避免讓 caller 以為刪除失敗（資料已永久刪除）。
    */
-  applyExclusion(rawRule: ExclusionRuleInput): ApplyExclusionResult & { releasedBytes: number; vacuumed: boolean } {
-    const { rule, deletedCount, bytesBefore } = this.deleteExcluded(rawRule)
+  applyExclusion(rawRule: ExclusionRuleInput): AppliedExclusion & { releasedBytes: number; vacuumed: boolean } {
+    const { rule, deletedCount, bytesBefore } = this.deleteExcluded(rawRule, null)
     let vacuumed = false
     if (deletedCount > 0) {
       try { this.db.exec('VACUUM'); vacuumed = true } catch { /* delete already committed */ }
@@ -1980,14 +1991,24 @@ export class Database {
   /**
    * 套用規則、不含 VACUUM：找出匹配 session → 刪除（含 subagent、sessions_fts manual delete、CASCADE 連帶）→ 寫規則。
    * 回傳時已 commit。跟 VACUUM 分開，是因為 VACUUM 可能跑幾十秒，索引 worker 要能先回報「已經刪了」。
+   *
+   * previewedSessionIds 是使用者預覽時看到的主 session（previewExclusionMatches）。現在符合的裡面有不在名單上的，
+   * 就什麼都不刪、不建規則、回 null：刪除不可逆，不能連沒看過的一起刪。只看主 session 有沒有多，預覽過的多了訊息、
+   * 多了 subagent，或少了幾場，都照常刪。比對跟刪除在同一個 transaction，排隊期間才索引進來的也擋得到。
+   * null = 不比對，符合的全部刪。
    */
-  deleteExcluded(rawRule: ExclusionRuleInput): ExclusionDeletion {
+  deleteExcluded(rawRule: ExclusionRuleInput, previewedSessionIds: null): ExclusionDeletion
+  deleteExcluded(rawRule: ExclusionRuleInput, previewedSessionIds: readonly string[]): ExclusionDeletion | null
+  deleteExcluded(rawRule: ExclusionRuleInput, previewedSessionIds: readonly string[] | null): ExclusionDeletion | null {
     const rule = this.normalizeRule(rawRule)
     const bytesBefore = this.getDbBytes()
+    // 只有明確給 null 才不比對：名單從別的執行緒傳來，漏傳（undefined）要當成什麼都沒看過
+    const previewed = previewedSessionIds === null ? null : new Set(previewedSessionIds)
 
     let deletedCount = 0
     const created = this.runTransaction(() => {
       const sessions = this.findMatchingSessionIds(rule)
+      if (previewed && sessions.some(s => !previewed.has(s.id))) return null
       const sessionIds = sessions.map(s => s.id)
       const subagentIds: string[] = []
       this.chunkedIn(sessionIds, (ph, chunk) => {
@@ -2005,7 +2026,7 @@ export class Database {
       deletedCount = allIds.length
       return createdRule
     })
-    return { rule: created, deletedCount, bytesBefore }
+    return created && { rule: created, deletedCount, bytesBefore }
   }
 
   /**

@@ -1,7 +1,7 @@
 import { ipcMain, BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type { Database } from './database'
-import type { ExclusionMode, ExclusionRuleInput, IndexerStatus, SearchOptions } from '../shared/types'
+import type { ExclusionMode, ExclusionPreviewResult, ExclusionRuleInput, IndexerStatus, SearchOptions } from '../shared/types'
 import { isCalendarDate } from '../shared/localDate'
 import { exportSessionAsMarkdown } from './exporter'
 import type { DatabaseWriter } from './indexerClient'
@@ -180,8 +180,17 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
   // preview 時 main 產一個 one-time token 並綁定 rule；apply 必須附 token，
   // main 才會執行刪除。renderer 即使被 XSS 或 devtools script 操控，也無法
   // 憑空 apply 任意 rule — 必須先走 preview 流程。token 60 秒後過期。
-  let applyToken: { id: string; rule: ExclusionRuleInput; expiresAt: number } | null = null
+  //
+  // token 也記著預覽時符合的主 session：刪除只准刪這些，預覽之後才索引進來的要讓使用者重看過（storage:apply）。
+  let applyToken: { id: string; rule: ExclusionRuleInput; sessionIds: string[]; expiresAt: number } | null = null
   const APPLY_TOKEN_TTL_MS = 60_000
+
+  function previewRule(rule: ExclusionRuleInput): ExclusionPreviewResult {
+    const { preview, sessionIds } = db.previewExclusionMatches(rule)
+    const id = randomUUID()
+    applyToken = { id, rule, sessionIds, expiresAt: Date.now() + APPLY_TOKEN_TTL_MS }
+    return { ...preview, applyToken: id }
+  }
 
   ipcMain.handle('storage:overview', () => {
     return {
@@ -191,13 +200,7 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
     }
   })
 
-  ipcMain.handle('storage:preview', (_event, rule: unknown) => {
-    const parsed = parseExclusionRuleInput(rule)
-    const preview = db.previewExclusion(parsed)
-    const id = randomUUID()
-    applyToken = { id, rule: parsed, expiresAt: Date.now() + APPLY_TOKEN_TTL_MS }
-    return { ...preview, applyToken: id }
-  })
+  ipcMain.handle('storage:preview', (_event, rule: unknown) => previewRule(parseExclusionRuleInput(rule)))
 
   ipcMain.handle('storage:apply', (_event, token: unknown, mode: unknown) => {
     if (typeof token !== 'string' || token.length === 0) {
@@ -209,9 +212,11 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
     }
     // 在消耗 token 之前驗：模式錯是呼叫端的 bug，不必逼使用者重新預覽
     const exclusionMode = parseExclusionMode(mode)
-    const rule = applyToken.rule
+    const { rule, sessionIds } = applyToken
     applyToken = null // one-time consume
-    if (exclusionMode === 'delete') return writer.applyExclusion(rule)
+    if (exclusionMode === 'delete') {
+      return writer.applyExclusion(rule, sessionIds).then(applied => applied ?? { updatedPreview: previewRule(rule) })
+    }
     return writer.addExclusionRule(rule).then(created => ({ rule: created }))
   })
 

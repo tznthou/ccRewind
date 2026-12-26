@@ -1,10 +1,23 @@
-import type { ExclusionMode, ExclusionPreview, ExclusionRule } from '../../../shared/types'
+import type { ApplyExclusionResult, ExclusionMode, ExclusionPreview, ExclusionPreviewResult, ExclusionRule } from '../../../shared/types'
 
 /** 對話框預設選「保留資料」：刪除不可逆，什麼都不動直接確認的結果必須是資料還在 */
 export const DEFAULT_EXCLUSION_MODE: ExclusionMode = 'rule-only'
 
 /** 刪除超過全部 session 的這個比例就警告（嚴格大於） */
 const HIGH_IMPACT_RATIO = 0.5
+
+/** 開著的確認對話框 */
+export interface PendingExclusion {
+  preview: ExclusionPreviewResult
+  title: string
+  /** 按下刪除後發現有預覽時沒有的對話，什麼都沒刪，preview 是換過的新數字 */
+  updated?: boolean
+}
+
+/** 套用之後對話框該是什麼樣子：做完就關掉（null）；沒刪成就留著、換成新的預覽，等使用者再確認一次 */
+export function pendingAfterApply(pending: PendingExclusion, result: ApplyExclusionResult): PendingExclusion | null {
+  return 'updatedPreview' in result ? { ...pending, preview: result.updatedPreview, updated: true } : null
+}
 
 export interface ExclusionDialogView {
   /** 有符合的 session 才有東西可刪；0 筆時只能保留資料 */

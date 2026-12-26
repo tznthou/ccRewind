@@ -86,7 +86,10 @@ function directWriter(db: Database): DatabaseWriter {
     setSessionStarred: vi.fn(async (sessionId, starred) => db.setSessionStarred(sessionId, starred)),
     addExclusionRule: vi.fn(async (rule) => db.addExclusionRule(rule)),
     removeExclusionRule: vi.fn(async (id) => db.removeExclusionRule(id)),
-    applyExclusion: vi.fn(async (rule) => db.applyExclusion(rule)),
+    applyExclusion: vi.fn(async (rule, previewedSessionIds) => {
+      const deletion = db.deleteExcluded(rule, previewedSessionIds)
+      return deletion && { rule: deletion.rule }
+    }),
     compactDatabase: vi.fn(async () => db.compactDatabase()),
     triggerIndexer: vi.fn(async () => {}),
   }
@@ -389,6 +392,64 @@ describe('IPC Handlers', () => {
       const applyHandler = getHandler('storage:apply')
       expect(() => applyHandler(event, first.applyToken)).toThrow(/expired or invalid/)
     })
+
+    describe('when a matching session was indexed after the preview', () => {
+      const rule = { projectId: 'proj-1', dateFrom: null, dateTo: null }
+      const addSession = (sessionId: string): void => db.indexSession({
+        sessionId, projectId: 'proj-1', projectDisplayName: '/home/user/project-a', title: sessionId, messageCount: 1,
+        filePath: `/fake/path/${sessionId}.jsonl`, fileSize: 1, fileMtime: '2026-01-02T00:00:00Z',
+        startedAt: '2026-01-02T00:00:00Z', endedAt: '2026-01-02T00:00:00Z',
+        messages: [msg({ type: 'user', role: 'user', contentText: sessionId, timestamp: '2026-01-02T00:00:00Z', sequence: 0 })],
+      })
+
+      it('delete is refused and answers with a new preview, whose token deletes them all', async () => {
+        seedData(db)
+        const first = getHandler('storage:preview')(event, rule)
+        addSession('sess-2')
+        const apply = getHandler('storage:apply')
+        const refused = await apply(event, first.applyToken, 'delete')
+        expect(refused).toEqual({ updatedPreview: { ...db.previewExclusion(rule), applyToken: expect.any(String) } })
+        expect(refused.updatedPreview).toMatchObject({ sessionCount: 2, messageCount: 3 })
+        expect(db.getSessions('proj-1')).toHaveLength(2)
+        expect(db.getExclusionRules()).toEqual([])
+
+        // 舊的 token 用掉了；新的綁定新的那份名單
+        expect(refused.updatedPreview.applyToken).not.toBe(first.applyToken)
+        const applied = await apply(event, refused.updatedPreview.applyToken, 'delete')
+        expect(applied).toEqual({ rule: db.getExclusionRules()[0] })
+        expect(db.getSessions('proj-1')).toEqual([])
+      })
+
+      it('it is refused again when yet another one arrives before the second confirmation', async () => {
+        seedData(db)
+        const first = getHandler('storage:preview')(event, rule)
+        const apply = getHandler('storage:apply')
+        addSession('sess-2')
+        const second = await apply(event, first.applyToken, 'delete')
+        addSession('sess-3')
+        const third = await apply(event, second.updatedPreview.applyToken, 'delete')
+        expect(third.updatedPreview.sessionCount).toBe(3)
+        expect(db.getSessions('proj-1')).toHaveLength(3)
+      })
+
+      it('rule-only still creates the rule and keeps everything', async () => {
+        seedData(db)
+        const { applyToken } = getHandler('storage:preview')(event, rule)
+        addSession('sess-2')
+        const result = await getHandler('storage:apply')(event, applyToken, 'rule-only')
+        expect(result).toEqual({ rule: db.getExclusionRules()[0] })
+        expect(result.rule.mode).toBe('rule-only')
+        expect(db.getSessions('proj-1')).toHaveLength(2)
+        // 保留範圍照舊是建立當下的全部，預覽之後才進來的也算
+        expect(db.getRuleIdsKeeping('sess-2')).toEqual(new Set([result.rule.id]))
+      })
+    })
+
+    it('the preview does not hand the session ids to the renderer', () => {
+      seedData(db)
+      const preview = getHandler('storage:preview')(event, { projectId: 'proj-1', dateFrom: null, dateTo: null })
+      expect(Object.keys(preview).sort()).toEqual(['applyToken', 'estimatedBytes', 'messageCount', 'sessionCount'])
+    })
   })
 
   describe('storage:remove-rule', () => {
@@ -492,7 +553,7 @@ describe('IPC Handlers', () => {
       await expect(getHandler('storage:compact')(event)).rejects.toThrow(/readonly/)
       await getHandler('indexer:reindex')(event)
       expect(writer.setSessionStarred).toHaveBeenCalledWith('sess-1', true)
-      expect(writer.applyExclusion).toHaveBeenCalledWith(rule)
+      expect(writer.applyExclusion).toHaveBeenCalledWith(rule, ['sess-1'])
       expect(writer.addExclusionRule).toHaveBeenCalledWith(rule)
       expect(writer.removeExclusionRule).toHaveBeenCalledWith(1)
       expect(writer.triggerIndexer).toHaveBeenCalledWith(sendIndexerStatus)

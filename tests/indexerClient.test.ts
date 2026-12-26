@@ -8,7 +8,7 @@ import BetterSqlite3 from 'better-sqlite3'
 import { Database } from '../src/main/database'
 import { IndexerClient, type IndexerClientOptions } from '../src/main/indexerClient'
 import { runIndexer } from '../src/main/indexer'
-import type { CompactResult, ExclusionRuleInput, IndexerProgress, IndexerStatus } from '../src/shared/types'
+import type { AppliedExclusion, CompactResult, ExclusionRuleInput, IndexerProgress, IndexerStatus } from '../src/shared/types'
 import { buildIndexerFiles, holdVacuum, wrapIndexerWorker, type BuiltFiles } from './fixtures/indexerWorker'
 
 // 這裡開的都是真的 worker 執行緒、真的 VACUUM 子程序與真的 DB 檔，沒有 mock
@@ -51,6 +51,10 @@ function createClient(overrides: Partial<IndexerClientOptions> = {}): IndexerCli
 }
 
 const byProject = (projectId: string): ExclusionRuleInput => ({ projectId, dateFrom: null, dateTo: null })
+
+/** 預覽完馬上按確認 */
+const applyPreviewed = (client: IndexerClient, rule: ExclusionRuleInput): Promise<AppliedExclusion | null> =>
+  client.applyExclusion(rule, db.previewExclusionMatches(rule).sessionIds)
 
 const user = (uuid: string, timestamp: string, content: string): object => ({
   type: 'user', uuid, timestamp, sessionId: 's', version: '2.0.1', message: { role: 'user', content },
@@ -250,7 +254,7 @@ describe('write commands during a round', () => {
         log('compact', client.compactDatabase()),
         log('star', client.setSessionStarred('keep-000', true)),
         log('add+remove', client.addExclusionRule(byProject('-keep')).then(rule => client.removeExclusionRule(rule.id))),
-        log('apply', client.applyExclusion(byProject('-drop'))),
+        log('apply', applyPreviewed(client, byProject('-drop'))),
       ])
     }))
     const [compacted, , , applied] = await commands as [{ bytesBefore: number }, void, void, unknown]
@@ -267,6 +271,57 @@ describe('write commands during a round', () => {
     expect(db.getSessions('-drop')).toEqual([])
     expect(db.getExclusionRules().map(r => [r.projectId, r.mode])).toEqual([['-drop', 'delete']])
     expect(integrity(db)).toEqual([{ integrity_check: 'ok' }])
+  })
+
+  it.each([
+    ['a whole project', byProject('-drop')],
+    ['a date range', { projectId: null, dateFrom: '2024-05-31', dateTo: '2024-06-02' }],
+  ])('%s: a session indexed while the deletion waits for its turn stops the whole deletion', async (_name, rule) => {
+    await writeManySessions('-drop', 3)
+    // 索引寫入是同步的，寫到一半送來的刪除要等 worker 有空才輪到。這裡把刪除扣到新的那場寫完才交給 worker，固定住這個順序
+    const wrapped = wrapIndexerWorker(built.workerPath, tmpDir, `
+      const on = parentPort.on.bind(parentPort)
+      const post = parentPort.postMessage.bind(parentPort)
+      let deliver
+      parentPort.on = (event, handle) => on(event, (m) => {
+        if (m.op === 'applyExclusion' && fs.existsSync(marker)) deliver = () => handle(m)
+        else handle(m)
+      })
+      parentPort.postMessage = (m) => {
+        post(m)
+        if (deliver && m.type === 'progress' && m.progress.current === 1) { fs.rmSync(marker); deliver(); deliver = undefined }
+      }`)
+    const client = createClient({ workerPath: wrapped.workerPath })
+    await client.triggerIndexer()
+    await client.setSessionStarred('drop-000', true)
+
+    const { sessionIds } = db.previewExclusionMatches(rule)
+    await writeFile(wrapped.marker, '')
+    const applied = client.applyExclusion(rule, sessionIds)
+    expect(db.getSessions('-drop')).toHaveLength(3) // 送出刪除的這一刻還沒有新的那場
+    await writeJsonl(path.join(baseDir, '-drop', 'late.jsonl'), [user('late-1', '2024-06-01T10:00:00.000Z', 'late')])
+    await writeJsonl(path.join(baseDir, '-drop', 'later.jsonl'), [user('later-1', '2024-06-01T10:00:00.000Z', 'later')])
+    const round = client.triggerIndexer()
+    await expect(applied).resolves.toBeNull()
+    await round
+
+    expect(db.getSessions('-drop').map(s => s.id).sort()).toEqual(['drop-000', 'drop-001', 'drop-002', 'late', 'later'])
+    expect(db.getSessions('-drop').filter(s => s.starred).map(s => s.id)).toEqual(['drop-000'])
+    expect(db.getExclusionRules()).toEqual([])
+    // 重新預覽過就照常刪
+    await expect(applyPreviewed(client, rule)).resolves.toMatchObject({ rule: { mode: 'delete' } })
+    expect(db.getSessions('-drop')).toEqual([])
+  })
+
+  it('a refused deletion does not start a VACUUM', async () => {
+    const held = holdVacuum(built.vacuumPath, tmpDir)
+    held.release() // 只用它來數開過幾個子程序
+    await writeManySessions('-drop', 3)
+    const client = createClient({ vacuumPath: held.vacuumPath })
+    await client.triggerIndexer()
+    await expect(client.applyExclusion(byProject('-drop'), ['drop-000', 'drop-001'])).resolves.toBeNull()
+    await client.triggerIndexer() // 排在任何多出來的 VACUUM 後面
+    expect(held.starts()).toBe(0)
   })
 
   it('passes an error from the database back to the caller and keeps the same worker', async () => {
@@ -299,7 +354,7 @@ describe('VACUUM in a child process', () => {
       client.setSessionStarred('keep-000', true).then(log('star')),
       client.setSessionStarred('keep-000', false).then(log('unstar')),
       client.addExclusionRule(byProject('-keep')).then(log('add')),
-      client.applyExclusion(byProject('-drop')).then(log('apply')),
+      applyPreviewed(client, byProject('-drop')).then(log('apply')),
     ]
     const statuses: IndexerStatus[] = []
     const round = client.triggerIndexer(s => statuses.push(s)).then(log('round'))
@@ -352,7 +407,7 @@ describe('VACUUM in a child process', () => {
     await client.triggerIndexer((s) => {
       if (s.phase !== 'indexing' || commands) return
       bytesAtRequest = db.getDbBytes()
-      commands = Promise.all([client.compactDatabase(), client.applyExclusion(byProject('-drop')), client.compactDatabase()])
+      commands = Promise.all([client.compactDatabase(), applyPreviewed(client, byProject('-drop')), client.compactDatabase()])
       writeFileSync(gated.marker, '')
     })
     const [first, , second] = await commands!
@@ -382,7 +437,7 @@ describe('VACUUM in a child process', () => {
   it('nothing deleted: no VACUUM', async () => {
     const gated = gatedWorker()
     const client = await indexedClient({ workerPath: gated.workerPath })
-    await expect(client.applyExclusion({ projectId: null, dateFrom: '1990-01-01', dateTo: '1990-01-02' })).resolves.toMatchObject({ rule: { dateFrom: '1990-01-01' } })
+    await expect(applyPreviewed(client, { projectId: null, dateFrom: '1990-01-01', dateTo: '1990-01-02' })).resolves.toMatchObject({ rule: { dateFrom: '1990-01-01' } })
     await client.triggerIndexer()
     expect(gated.events()).toEqual(['done', 'done'])
   })
@@ -392,7 +447,7 @@ describe('VACUUM in a child process', () => {
   it('gives the space back on disk while the main connection stays open', async () => {
     await writeManySessions('-drop', 200)
     const client = await indexedClient()
-    await client.applyExclusion(byProject('-drop')) // 背景的 VACUUM 與下面的 compact 是同一個
+    await applyPreviewed(client, byProject('-drop')) // 背景的 VACUUM 與下面的 compact 是同一個
     const result = await client.compactDatabase()
     expect(fileSize('-wal')).toBe(0)
     expect(result.bytesAfter).toBe(fileSize('') + fileSize('-shm'))
@@ -406,7 +461,7 @@ describe('VACUUM in a child process', () => {
     const reader = new BetterSqlite3(dbPath, { readonly: true })
     const cursor = reader.prepare('SELECT * FROM messages').iterate()
     cursor.next()
-    await client.applyExclusion(byProject('-drop'))
+    await applyPreviewed(client, byProject('-drop'))
     await expect(client.compactDatabase()).resolves.toMatchObject({ bytesBefore: expect.any(Number) })
     expect(fileSize('-wal')).toBeGreaterThan(0) // 真的有擋到
     cursor.return!()
@@ -430,7 +485,7 @@ describe('VACUUM in a child process', () => {
     await writeFile(vacuumPath, script)
     const { workerPath, logged } = loggingWorker()
     const client = await indexedClient({ workerPath, vacuumPath })
-    const applied = await client.applyExclusion(byProject('-drop'))
+    const applied = await applyPreviewed(client, byProject('-drop'))
     expect(applied).toEqual({ rule: db.getExclusionRules()[0] })
     await waitUntil(() => logged() !== '')
     expect(logged()).toMatch(message)
@@ -447,7 +502,7 @@ describe('VACUUM in a child process', () => {
       const timer = setInterval(() => { if (fs.existsSync(marker)) { fs.rmSync(marker); throw new Error('boom') } }, 5)
       timer.unref()`)
     const client = await indexedClient({ workerPath: wrapped.workerPath, vacuumPath: held.vacuumPath })
-    await expect(client.applyExclusion(byProject('-drop'))).resolves.toMatchObject({ rule: { projectId: '-drop' } })
+    await expect(applyPreviewed(client, byProject('-drop'))).resolves.toMatchObject({ rule: { projectId: '-drop' } })
     await waitUntil(() => held.pid() !== undefined)
     const star = client.setSessionStarred('keep-000', true)
     star.catch(() => {})
@@ -537,7 +592,7 @@ describe('quitting', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {})
     const client = createClient({ workerPath: wrapped.workerPath, vacuumPath: held.vacuumPath })
     await client.triggerIndexer()
-    await expect(client.applyExclusion(byProject('-drop'))).resolves.toMatchObject({ rule: { projectId: '-drop' } })
+    await expect(applyPreviewed(client, byProject('-drop'))).resolves.toMatchObject({ rule: { projectId: '-drop' } })
     await waitUntil(() => held.pid() !== undefined)
     expect(writeLockIsFree()).toBe(false)
 
@@ -545,7 +600,7 @@ describe('quitting', () => {
     const round = client.triggerIndexer(roundStatus) // 排在正在跑的 VACUUM 後面第一個
     const star = client.setSessionStarred('keep-000', true)
     const add = client.addExclusionRule(byProject('-keep'))
-    const queued = client.applyExclusion(byProject('-drop2'))
+    const queued = applyPreviewed(client, byProject('-drop2'))
     const compact = client.compactDatabase()
     const rejected = Promise.allSettled([compact, round])
     const started = performance.now()
@@ -582,7 +637,7 @@ describe('quitting', () => {
     let stopping: Promise<void> | undefined
     await expect(client.triggerIndexer((s) => {
       if (s.current !== 5 || applied) return
-      applied = client.applyExclusion(byProject('-drop'))
+      applied = applyPreviewed(client, byProject('-drop'))
       stopping = client.stop()
     })).rejects.toThrow('quitting')
     await stopping

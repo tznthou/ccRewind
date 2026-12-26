@@ -1930,6 +1930,85 @@ describe('applyExclusion', () => {
   })
 })
 
+// 使用者按下確認時，刪的必須是預覽看過的那些：預覽之後才索引進來的，整批擋下來讓使用者重看
+describe('deleteExcluded with the previewed sessions', () => {
+  const tables = ['projects', 'sessions', 'messages', 'message_content', 'session_files', 'subagent_sessions', 'session_stars', 'session_tasks', 'exclusion_rules', 'sessions_fts', 'messages_fts']
+  const dump = (): unknown => tables.map(table => [table, db.rawAll(`SELECT * FROM ${table}`)])
+  const ids = (): string[] => db.rawAll<{ id: string }>('SELECT id FROM sessions ORDER BY id').map(r => r.id)
+
+  function seedSubagent(id: string, parentSessionId: string): void {
+    const at = '2026-01-11T12:00:00.000Z'
+    db.indexSubagentSession({
+      id, parentSessionId, agentType: 'Explore', filePath: `/tmp/${id}.jsonl`, fileSize: 100, fileMtime: at,
+      messageCount: 1, startedAt: at, endedAt: at,
+    })
+    seedSession(id, 'proj-a', '/a', at, 1)
+  }
+
+  beforeEach(() => {
+    seedSession('s-a1', 'proj-a', '/a', '2026-01-10T12:00:00.000Z', 3)
+    seedSession('s-a2', 'proj-a', '/a', '2026-01-15T12:00:00.000Z', 4)
+    seedSession('s-b1', 'proj-b', '/b', '2026-03-20T12:00:00.000Z', 2)
+  })
+
+  describe.each([
+    ['a whole project', { projectId: 'proj-a', dateFrom: null, dateTo: null }],
+    ['a date range', { projectId: null, dateFrom: '2026-01-01', dateTo: '2026-01-31' }],
+  ])('%s', (_name, rule) => {
+    it('the preview lists the main sessions its numbers count, not their subagents', () => {
+      seedSubagent('agent-old', 's-a1')
+      const { preview, sessionIds } = db.previewExclusionMatches(rule)
+      expect(sessionIds.toSorted()).toEqual(['s-a1', 's-a2'])
+      expect(preview).toEqual(db.previewExclusion(rule))
+      expect(preview.sessionCount).toBe(2)
+    })
+
+    it('a session indexed after the preview: nothing is deleted and no rule is created', () => {
+      const { sessionIds } = db.previewExclusionMatches(rule)
+      seedSession('s-new', 'proj-a', '/a', '2026-01-20T12:00:00.000Z', 2)
+      const before = dump()
+      expect(db.deleteExcluded(rule, sessionIds)).toBeNull()
+      expect(dump()).toEqual(before)
+      // 重新預覽過就刪得掉，新的那場也在內
+      expect(db.deleteExcluded(rule, db.previewExclusionMatches(rule).sessionIds)).toMatchObject({ deletedCount: 3, rule: { mode: 'delete' } })
+      expect(ids()).toEqual(['s-b1'])
+    })
+
+    it('a missing list counts as nothing previewed, not as no check', () => {
+      expect(db.deleteExcluded(rule, undefined as unknown as string[])).toBeNull()
+      expect(ids()).toEqual(['s-a1', 's-a2', 's-b1'])
+    })
+
+    it('one gone and one new, so the count is the same: still refused', () => {
+      const { sessionIds } = db.previewExclusionMatches(rule)
+      db.deleteExcluded({ projectId: null, dateFrom: '2026-01-10', dateTo: '2026-01-11' }, null)
+      expect(ids()).toEqual(['s-a2', 's-b1'])
+      seedSession('s-new', 'proj-a', '/a', '2026-01-20T12:00:00.000Z', 2)
+      expect(db.previewExclusion(rule).sessionCount).toBe(sessionIds.length)
+      expect(db.deleteExcluded(rule, sessionIds)).toBeNull()
+      expect(ids()).toEqual(['s-a2', 's-b1', 's-new'])
+    })
+
+    it.each<[string, () => void]>([
+      ['more messages', () => seedSession('s-a1', 'proj-a', '/a', '2026-01-10T12:00:00.000Z', 9)],
+      ['more subagents', () => seedSubagent('agent-new', 's-a1')],
+      ['fewer sessions', () => {
+        db.deleteExcluded({ projectId: null, dateFrom: '2026-01-10', dateTo: '2026-01-11' }, null)
+        expect(ids()).toEqual(['s-a2', 's-b1'])
+      }],
+      ['a new session the rule does not match', () => seedSession('s-b2', 'proj-b', '/b', '2026-03-21T12:00:00.000Z', 1)],
+    ])('%s since the preview: deleted as usual', (_change, change) => {
+      const { sessionIds } = db.previewExclusionMatches(rule)
+      change()
+      expect(db.deleteExcluded(rule, sessionIds)).toMatchObject({ rule: { ...rule, mode: 'delete' } })
+      expect(ids().filter(id => !id.startsWith('s-b'))).toEqual([])
+      expect(ids()).toContain('s-b1')
+      expect(db.rawAll('SELECT id FROM subagent_sessions')).toEqual([])
+      expect(db.getExclusionRules().filter(r => r.projectId === rule.projectId && r.dateTo === rule.dateTo)).toHaveLength(1)
+    })
+  })
+})
+
 interface LocalDateBoundary {
   zone: string
   dateFrom: string

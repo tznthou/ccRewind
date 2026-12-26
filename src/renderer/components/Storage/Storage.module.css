@@ -445,6 +445,15 @@
   color: var(--color-error);
 }
 
+.noticeBanner {
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-accent);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-size-sm);
+  color: var(--color-text);
+  line-height: 1.6;
+}
+
 .checkboxRow {
   display: flex;
   align-items: center;

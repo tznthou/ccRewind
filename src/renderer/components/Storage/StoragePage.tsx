@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import type { StorageOverview, ExclusionRuleInput, ExclusionPreviewResult, ExclusionMode } from '../../../shared/types'
+import type { StorageOverview, ExclusionRuleInput, ExclusionMode } from '../../../shared/types'
 import { useI18n } from '../../i18n/useI18n'
 import StorageOverviewCards from './StorageOverviewCards'
 import ProjectBreakdownList from './ProjectBreakdown'
@@ -7,12 +7,8 @@ import DateRangeExclusionForm from './DateRangeExclusionForm'
 import ExclusionRulesList from './ExclusionRulesList'
 import ConfirmExclusionDialog from './ConfirmExclusionDialog'
 import DatabaseMaintenanceCard from './DatabaseMaintenanceCard'
+import { pendingAfterApply, type PendingExclusion } from './exclusionDialog'
 import styles from './Storage.module.css'
-
-interface PendingExclusion {
-  preview: ExclusionPreviewResult
-  title: string
-}
 
 export default function StoragePage() {
   const { t } = useI18n()
@@ -55,9 +51,12 @@ export default function StoragePage() {
     const snapshot = pending
     setIsApplying(true)
     try {
-      await window.api.applyExclusion(snapshot.preview.applyToken, mode)
-      setPending(null)
+      const result = await window.api.applyExclusion(snapshot.preview.applyToken, mode)
+      const next = pendingAfterApply(snapshot, result)
+      if (!next) setPending(null)
       await refresh()
+      // 總數讀完才換上新的預覽：對話框的比例是拿新的數字除以總數
+      if (next) setPending(next)
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.errorApply'))
     } finally {
@@ -139,6 +138,7 @@ export default function StoragePage() {
         <ConfirmExclusionDialog
           title={pending.title}
           preview={pending.preview}
+          updated={pending.updated}
           totalSessions={overview.stats.sessionCount}
           isApplying={isApplying}
           onConfirm={confirmApply}
