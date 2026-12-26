@@ -360,10 +360,10 @@ ccRewind/
 │   │   │   ├── LiveRegion/    # 全域 aria-live 通知（搜尋結果、sync 狀態）
 │   │   │   ├── ErrorBoundary/ # 兩層錯誤邊界：應用程式外殼 + 每則訊息
 │   │   │   └── UpdateBanner/  # 更新通知橫幅
-│   │   ├── hooks/             # useSession, useSessions, useProjects, useIndexerStatus, useListboxKeyNav（狀態機純函式在 listboxKeyNav.ts）
+│   │   ├── hooks/             # useSession, useSessions, useProjects, useListboxKeyNav（狀態機純函式在 listboxKeyNav.ts）
 │   │   ├── i18n/              # LanguageSwitcher + 訊息目錄 + useI18n（zh-TW + en）
 │   │   ├── utils/             # formatTokens, formatTime, formatDuration, pathDisplay, renderSnippet
-│   │   └── context/           # AppContext + ThemeContext + FontScaleContext（語言／主題／字級皆 localStorage 持久化）
+│   │   └── context/           # AppContext + IndexerStatusContext + ThemeContext + FontScaleContext（語言／主題／字級皆 localStorage 持久化）
 │   └── shared/
 │       └── types.ts           # 主程序與渲染程序共用型別
 ├── tests/                     # Vitest 測試（1367 個）

@@ -1,4 +1,5 @@
 import { AppProvider, useAppState, useAppDispatch } from './context/AppContext'
+import { IndexerStatusProvider } from './context/IndexerStatusContext'
 import { ThemeProvider } from './context/ThemeContext'
 import { FontScaleProvider } from './context/FontScaleContext'
 import { I18nProvider, useI18n } from './i18n/useI18n'
@@ -94,9 +95,11 @@ export default function App() {
       <ThemeProvider>
         <FontScaleProvider>
           <AppProvider>
-            <ErrorBoundary label="app" fallback={error => <AppErrorFallback error={error} />}>
-              <AppContent />
-            </ErrorBoundary>
+            <IndexerStatusProvider>
+              <ErrorBoundary label="app" fallback={error => <AppErrorFallback error={error} />}>
+                <AppContent />
+              </ErrorBoundary>
+            </IndexerStatusProvider>
           </AppProvider>
         </FontScaleProvider>
       </ThemeProvider>
