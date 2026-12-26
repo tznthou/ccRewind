@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { useIndexerStatus } from '../../hooks/useIndexerStatus'
+import { useIndexerStatus } from '../../context/IndexerStatusContext'
 import { useI18n } from '../../i18n/useI18n'
 import { useAppDispatch } from '../../context/AppContext'
 import type { MessageKey } from '../../i18n/messages'
