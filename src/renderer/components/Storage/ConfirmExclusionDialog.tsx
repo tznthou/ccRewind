@@ -8,29 +8,37 @@ import styles from './Storage.module.css'
 interface Props {
   title: string
   preview: ExclusionPreview
+  /** 上一次確認時多了符合的對話、什麼都沒刪，preview 是新的數字 */
+  updated?: boolean
   totalSessions: number
   isApplying?: boolean
   onConfirm: (mode: ExclusionMode) => void
   onCancel: () => void
 }
 
-export default function ConfirmExclusionDialog({ title, preview, totalSessions, isApplying, onConfirm, onCancel }: Props) {
+export default function ConfirmExclusionDialog({ title, preview, updated, totalSessions, isApplying, onConfirm, onCancel }: Props) {
   const { t } = useI18n()
   const [selected, setSelected] = useState<ExclusionMode>(DEFAULT_EXCLUSION_MODE)
-  const [acknowledged, setAcknowledged] = useState(false)
+  const [acknowledgedPreview, setAcknowledgedPreview] = useState<ExclusionPreview | null>(null)
+  // 勾選只算在看到的那份預覽上：數字換新之後要重新勾，連按兩下才不會刪掉還沒看過的數字
+  const acknowledged = acknowledgedPreview === preview
   const view = exclusionDialogView(preview, totalSessions, selected)
   const isDelete = view.mode === 'delete'
 
   // 換選項時清掉勾選：「我了解不可復原」是對這一次刪除的確認，不能沿用到下一次選擇
   const choose = (mode: ExclusionMode) => {
     setSelected(mode)
-    setAcknowledged(false)
+    setAcknowledgedPreview(null)
   }
 
   return (
     <div className={styles.backdrop} onClick={() => { if (!isApplying) onCancel() }}>
       <div className={styles.dialog} onClick={e => e.stopPropagation()}>
         <div className={styles.dialogTitle}>{title}</div>
+
+        {updated && (
+          <div className={styles.noticeBanner} role="alert">{t('storage.confirm.updatedPreview')}</div>
+        )}
 
         <fieldset className={styles.modeGroup} disabled={isApplying}>
           <legend className={styles.modeLegend}>{t('storage.confirm.mode.label')}</legend>
@@ -89,7 +97,7 @@ export default function ConfirmExclusionDialog({ title, preview, totalSessions, 
               type="checkbox"
               checked={acknowledged}
               disabled={isApplying}
-              onChange={e => setAcknowledged(e.target.checked)}
+              onChange={e => setAcknowledgedPreview(e.target.checked ? preview : null)}
             />
             {t('storage.confirm.acknowledge')}
           </label>

@@ -1,4 +1,4 @@
-import type { ApplyExclusionResult, CompactResult, ExclusionRule, ExclusionRuleInput, IndexerProgress } from '../shared/types'
+import type { AppliedExclusion, CompactResult, ExclusionRule, ExclusionRuleInput, IndexerProgress } from '../shared/types'
 
 // 主程序與索引 worker 之間的訊息。主程序每個請求帶遞增的 id，worker 照收到的順序處理、用同一個 id 回覆。
 // 回覆剛好一個 result 或 error；之前可能有 progress（index）或 committed（applyExclusion）。
@@ -8,7 +8,7 @@ export interface WriteOperations {
   setSessionStarred: { args: [sessionId: string, starred: boolean]; result: void }
   addExclusionRule: { args: [rule: ExclusionRuleInput]; result: ExclusionRule }
   removeExclusionRule: { args: [id: number]; result: void }
-  applyExclusion: { args: [rule: ExclusionRuleInput]; result: ApplyExclusionResult }
+  applyExclusion: { args: [rule: ExclusionRuleInput, previewedSessionIds: readonly string[]]; result: AppliedExclusion | null }
   compactDatabase: { args: []; result: CompactResult }
 }
 

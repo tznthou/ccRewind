@@ -390,10 +390,16 @@ export interface StorageOverview {
   rules: ExclusionRule[]
 }
 
-/** applyExclusion 結果。刪除 commit 就回，VACUUM 之後才在背景跑，所以這裡沒有釋放了多少空間 */
-export interface ApplyExclusionResult {
+/** 規則套用成功。刪除 commit 就回，VACUUM 之後才在背景跑，所以這裡沒有釋放了多少空間 */
+export interface AppliedExclusion {
   rule: ExclusionRule
 }
+
+/**
+ * applyExclusion 結果。updatedPreview：預覽之後又有符合的對話被索引進來，所以什麼都沒刪、也沒建規則，
+ * 這是重新算過的預覽（帶新的 applyToken），要使用者看過再確認一次。只有 delete 會這樣回
+ */
+export type ApplyExclusionResult = AppliedExclusion | { updatedPreview: ExclusionPreviewResult }
 
 /** DB 維護資訊：用於 Storage 頁的 compact UI */
 export interface DatabaseMaintenanceStats {
@@ -472,7 +478,8 @@ export interface ElectronAPI {
   previewExclusion: (rule: ExclusionRuleInput) => Promise<ExclusionPreviewResult>
   /**
    * 套用排除規則（消費 preview 的 applyToken）。mode 必填：
-   * delete → hard delete + FTS sync + best-effort VACUUM；rule-only → 只建規則、既有資料不動
+   * delete → hard delete + FTS sync + best-effort VACUUM，但只刪預覽過的：多了符合的對話就不刪、回 updatedPreview；
+   * rule-only → 只建規則、既有資料不動
    */
   applyExclusion: (applyToken: string, mode: ExclusionMode) => Promise<ApplyExclusionResult>
   /** 移除指定規則 */

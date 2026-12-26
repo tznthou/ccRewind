@@ -12,6 +12,8 @@ import styles from './Storage.module.css'
 interface PendingExclusion {
   preview: ExclusionPreviewResult
   title: string
+  /** 按下刪除後發現多了符合的對話，這是換過數字的預覽 */
+  updated?: boolean
 }
 
 export default function StoragePage() {
@@ -55,7 +57,13 @@ export default function StoragePage() {
     const snapshot = pending
     setIsApplying(true)
     try {
-      await window.api.applyExclusion(snapshot.preview.applyToken, mode)
+      const result = await window.api.applyExclusion(snapshot.preview.applyToken, mode)
+      if ('updatedPreview' in result) {
+        // 什麼都沒刪：對話框留著、換成新的數字，等使用者再確認一次。總數也要重讀，比例才對得上新的數字
+        await refresh()
+        setPending({ ...snapshot, preview: result.updatedPreview, updated: true })
+        return
+      }
       setPending(null)
       await refresh()
     } catch (err) {
@@ -139,6 +147,7 @@ export default function StoragePage() {
         <ConfirmExclusionDialog
           title={pending.title}
           preview={pending.preview}
+          updated={pending.updated}
           totalSessions={overview.stats.sessionCount}
           isApplying={isApplying}
           onConfirm={confirmApply}

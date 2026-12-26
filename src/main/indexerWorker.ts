@@ -1,7 +1,7 @@
 import { execFile, type ChildProcess } from 'node:child_process'
 import { parentPort, workerData } from 'node:worker_threads'
 import { setImmediate as nextTurn } from 'node:timers/promises'
-import type { ApplyExclusionResult, CompactResult, ExclusionRuleInput } from '../shared/types'
+import type { AppliedExclusion, CompactResult, ExclusionRuleInput } from '../shared/types'
 import { Database } from './database'
 import { runIndexer } from './indexer'
 import { serializeError, type IndexCommand, type IndexerWorkerData, type WorkerReply, type WorkerRequest } from './indexerProtocol'
@@ -92,10 +92,11 @@ function requestVacuum(): Promise<CompactResult> {
 process.on('exit', () => { vacuumChild?.kill('SIGKILL') })
 
 /** 刪除 commit 就回報。空出來的空間在背景還給磁碟：那可能要等一輪索引加上 VACUUM，不該讓使用者等 */
-function applyExclusion(rawRule: ExclusionRuleInput): ApplyExclusionResult {
-  const { rule, deletedCount } = db.deleteExcluded(rawRule)
-  if (deletedCount > 0) void requestVacuum()
-  return { rule }
+function applyExclusion(rawRule: ExclusionRuleInput, previewedSessionIds: readonly string[]): AppliedExclusion | null {
+  const deletion = db.deleteExcluded(rawRule, previewedSessionIds)
+  if (!deletion) return null
+  if (deletion.deletedCount > 0) void requestVacuum()
+  return { rule: deletion.rule }
 }
 
 function index(id: number, { baseDir, tasksBaseDir }: IndexCommand): Promise<void> {
