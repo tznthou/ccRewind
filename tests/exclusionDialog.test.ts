@@ -2,9 +2,10 @@ import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_EXCLUSION_MODE,
   exclusionDialogView,
+  pendingAfterApply,
   removalNeedsConfirm,
 } from '../src/renderer/components/Storage/exclusionDialog'
-import type { ExclusionPreview } from '../src/shared/types'
+import type { ExclusionPreview, ExclusionRule } from '../src/shared/types'
 
 function preview(sessionCount: number): ExclusionPreview {
   return { sessionCount, messageCount: sessionCount * 10, estimatedBytes: sessionCount * 1024 }
@@ -53,6 +54,23 @@ describe('exclusion dialog view', () => {
     const view = exclusionDialogView(preview(5), 0, 'delete')
     expect(view.showImpactRatio).toBe(false)
     expect(view.highImpact).toBe(false)
+  })
+})
+
+describe('after confirming', () => {
+  const pending = { title: 'Exclude project: a', preview: { ...preview(2), applyToken: 'first' } }
+
+  it('closes once the rule was applied', () => {
+    const rule: ExclusionRule = { id: 1, projectId: 'a', dateFrom: null, dateTo: null, mode: 'delete', createdAt: '' }
+    expect(pendingAfterApply(pending, { rule })).toBeNull()
+  })
+
+  it('stays open with the new numbers and token when nothing was deleted, also the second time', () => {
+    const second = pendingAfterApply(pending, { updatedPreview: { ...preview(3), applyToken: 'second' } })!
+    expect(second).toEqual({ title: pending.title, preview: { ...preview(3), applyToken: 'second' }, updated: true })
+    // 勾選綁在這個物件上（ConfirmExclusionDialog）：換新數字一定要是新的物件
+    expect(second.preview).not.toBe(pending.preview)
+    expect(pendingAfterApply(second, { updatedPreview: { ...preview(4), applyToken: 'third' } })!.preview.sessionCount).toBe(4)
   })
 })
 

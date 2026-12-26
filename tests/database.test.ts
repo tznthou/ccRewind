@@ -1937,7 +1937,7 @@ describe('deleteExcluded with the previewed sessions', () => {
   const ids = (): string[] => db.rawAll<{ id: string }>('SELECT id FROM sessions ORDER BY id').map(r => r.id)
 
   function seedSubagent(id: string, parentSessionId: string): void {
-    const at = '2026-01-11T00:00:00.000Z'
+    const at = '2026-01-11T12:00:00.000Z'
     db.indexSubagentSession({
       id, parentSessionId, agentType: 'Explore', filePath: `/tmp/${id}.jsonl`, fileSize: 100, fileMtime: at,
       messageCount: 1, startedAt: at, endedAt: at,
@@ -1946,9 +1946,9 @@ describe('deleteExcluded with the previewed sessions', () => {
   }
 
   beforeEach(() => {
-    seedSession('s-a1', 'proj-a', '/a', '2026-01-10T00:00:00.000Z', 3)
-    seedSession('s-a2', 'proj-a', '/a', '2026-01-15T00:00:00.000Z', 4)
-    seedSession('s-b1', 'proj-b', '/b', '2026-03-20T00:00:00.000Z', 2)
+    seedSession('s-a1', 'proj-a', '/a', '2026-01-10T12:00:00.000Z', 3)
+    seedSession('s-a2', 'proj-a', '/a', '2026-01-15T12:00:00.000Z', 4)
+    seedSession('s-b1', 'proj-b', '/b', '2026-03-20T12:00:00.000Z', 2)
   })
 
   describe.each([
@@ -1965,7 +1965,7 @@ describe('deleteExcluded with the previewed sessions', () => {
 
     it('a session indexed after the preview: nothing is deleted and no rule is created', () => {
       const { sessionIds } = db.previewExclusionMatches(rule)
-      seedSession('s-new', 'proj-a', '/a', '2026-01-20T00:00:00.000Z', 2)
+      seedSession('s-new', 'proj-a', '/a', '2026-01-20T12:00:00.000Z', 2)
       const before = dump()
       expect(db.deleteExcluded(rule, sessionIds)).toBeNull()
       expect(dump()).toEqual(before)
@@ -1974,20 +1974,29 @@ describe('deleteExcluded with the previewed sessions', () => {
       expect(ids()).toEqual(['s-b1'])
     })
 
+    it('a missing list counts as nothing previewed, not as no check', () => {
+      expect(db.deleteExcluded(rule, undefined as unknown as string[])).toBeNull()
+      expect(ids()).toEqual(['s-a1', 's-a2', 's-b1'])
+    })
+
     it('one gone and one new, so the count is the same: still refused', () => {
       const { sessionIds } = db.previewExclusionMatches(rule)
       db.deleteExcluded({ projectId: null, dateFrom: '2026-01-10', dateTo: '2026-01-11' }, null)
-      seedSession('s-new', 'proj-a', '/a', '2026-01-20T00:00:00.000Z', 2)
+      expect(ids()).toEqual(['s-a2', 's-b1'])
+      seedSession('s-new', 'proj-a', '/a', '2026-01-20T12:00:00.000Z', 2)
       expect(db.previewExclusion(rule).sessionCount).toBe(sessionIds.length)
       expect(db.deleteExcluded(rule, sessionIds)).toBeNull()
       expect(ids()).toEqual(['s-a2', 's-b1', 's-new'])
     })
 
     it.each<[string, () => void]>([
-      ['more messages', () => seedSession('s-a1', 'proj-a', '/a', '2026-01-10T00:00:00.000Z', 9)],
+      ['more messages', () => seedSession('s-a1', 'proj-a', '/a', '2026-01-10T12:00:00.000Z', 9)],
       ['more subagents', () => seedSubagent('agent-new', 's-a1')],
-      ['fewer sessions', () => { db.deleteExcluded({ projectId: null, dateFrom: '2026-01-10', dateTo: '2026-01-11' }, null) }],
-      ['a new session the rule does not match', () => seedSession('s-b2', 'proj-b', '/b', '2026-03-21T00:00:00.000Z', 1)],
+      ['fewer sessions', () => {
+        db.deleteExcluded({ projectId: null, dateFrom: '2026-01-10', dateTo: '2026-01-11' }, null)
+        expect(ids()).toEqual(['s-a2', 's-b1'])
+      }],
+      ['a new session the rule does not match', () => seedSession('s-b2', 'proj-b', '/b', '2026-03-21T12:00:00.000Z', 1)],
     ])('%s since the preview: deleted as usual', (_change, change) => {
       const { sessionIds } = db.previewExclusionMatches(rule)
       change()

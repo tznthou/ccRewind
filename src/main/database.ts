@@ -2002,7 +2002,8 @@ export class Database {
   deleteExcluded(rawRule: ExclusionRuleInput, previewedSessionIds: readonly string[] | null): ExclusionDeletion | null {
     const rule = this.normalizeRule(rawRule)
     const bytesBefore = this.getDbBytes()
-    const previewed = previewedSessionIds && new Set(previewedSessionIds)
+    // 只有明確給 null 才不比對：名單從別的執行緒傳來，漏傳（undefined）要當成什麼都沒看過
+    const previewed = previewedSessionIds === null ? null : new Set(previewedSessionIds)
 
     let deletedCount = 0
     const created = this.runTransaction(() => {

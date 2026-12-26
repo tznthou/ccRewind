@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react'
-import type { StorageOverview, ExclusionRuleInput, ExclusionPreviewResult, ExclusionMode } from '../../../shared/types'
+import type { StorageOverview, ExclusionRuleInput, ExclusionMode } from '../../../shared/types'
 import { useI18n } from '../../i18n/useI18n'
 import StorageOverviewCards from './StorageOverviewCards'
 import ProjectBreakdownList from './ProjectBreakdown'
@@ -7,14 +7,8 @@ import DateRangeExclusionForm from './DateRangeExclusionForm'
 import ExclusionRulesList from './ExclusionRulesList'
 import ConfirmExclusionDialog from './ConfirmExclusionDialog'
 import DatabaseMaintenanceCard from './DatabaseMaintenanceCard'
+import { pendingAfterApply, type PendingExclusion } from './exclusionDialog'
 import styles from './Storage.module.css'
-
-interface PendingExclusion {
-  preview: ExclusionPreviewResult
-  title: string
-  /** 按下刪除後發現多了符合的對話，這是換過數字的預覽 */
-  updated?: boolean
-}
 
 export default function StoragePage() {
   const { t } = useI18n()
@@ -58,14 +52,11 @@ export default function StoragePage() {
     setIsApplying(true)
     try {
       const result = await window.api.applyExclusion(snapshot.preview.applyToken, mode)
-      if ('updatedPreview' in result) {
-        // 什麼都沒刪：對話框留著、換成新的數字，等使用者再確認一次。總數也要重讀，比例才對得上新的數字
-        await refresh()
-        setPending({ ...snapshot, preview: result.updatedPreview, updated: true })
-        return
-      }
-      setPending(null)
+      const next = pendingAfterApply(snapshot, result)
+      if (!next) setPending(null)
       await refresh()
+      // 總數讀完才換上新的預覽：對話框的比例是拿新的數字除以總數
+      if (next) setPending(next)
     } catch (err) {
       setError(err instanceof Error ? err.message : t('common.errorApply'))
     } finally {
