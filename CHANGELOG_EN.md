@@ -11,15 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Deleting data now deletes the tasks together with the conversations** ([#197](https://github.com/tznthou/ccRewind/pull/197)): "Delete data" in Storage used to delete only the conversations. Their tasks stayed in the database, where nothing in the app could show or delete them
-  - After a deletion, removing the rule and re-indexing only brings back what still has both the conversation's JSONL and the task files on disk
+- **Deleting data now deletes the tasks together with the conversations** ([#197](https://github.com/tznthou/ccRewind/pull/197)): before, choosing "Delete data" in Storage left the tasks in the database, with no way to delete them separately
+  - Removing the rule and re-indexing can bring a conversation back only while its JSONL is still on disk; a task also needs its own file to still be there
   - Known limit: tasks left behind by deletions in older versions are not cleaned up by this version
 
 ### Fixed
 
-- **The sync row in the sidebar no longer disappears after visiting the dashboard or Storage** ([#203](https://github.com/tznthou/ccRewind/pull/203)): the "Sync now" button, the last sync time and the "not indexed" count stay; before, they came back only when the next index run finished
-  - When you come back or choose a project while indexing is running, the lists load at once; before, they could stay empty until indexing ended
-- **Task folders that cannot be read now add to "not indexed"** ([#200](https://github.com/tznthou/ccRewind/pull/200)): before, this was only written to the developer console and the sidebar did not show it. If the whole `~/.claude/tasks` folder cannot be entered, it counts once per run; a folder that does not exist is not counted
+- **The sync row in the sidebar no longer disappears after visiting the dashboard or Storage** ([#203](https://github.com/tznthou/ccRewind/pull/203)): it now follows the current state of the index; before, the "Sync now" button, the last sync time and the "not indexed" count were gone until the next index run finished
+  - When you come back or choose another project while indexing is running, the lists the sidebar has to reload no longer wait for indexing to end; before, they could stay empty until then
+- **A conversation's task folder that cannot be read now adds to "not indexed"** ([#200](https://github.com/tznthou/ccRewind/pull/200)): before, this was only written to the developer console and the sidebar did not show it. Only main conversations whose JSONL is found in this run and that are in the database are checked; a folder that does not exist is not counted. If the check finds that the whole `~/.claude/tasks` folder cannot be entered, it counts once per run
 - **Pressing "Load more" while a new search is still running no longer mixes results of the old search into the new ones** ([#199](https://github.com/tznthou/ccRewind/pull/199))
 
 ## [1.31.0] - 2026-12-26
