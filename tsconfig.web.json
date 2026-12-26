@@ -1,3 +1,5 @@
+// noEmit：這份只做型別檢查，程式由 electron-vite 產生。以前輸出到 ./out，跟 electron-vite 共用，
+// build 之後再跑 pnpm typecheck 就會蓋掉 out/main/index.js，打包出來的 app 打不開。
 {
   "compilerOptions": {
     "composite": true,
@@ -5,7 +7,7 @@
     "moduleResolution": "bundler",
     "target": "ESNext",
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
-    "outDir": "./out",
+    "noEmit": true,
     "rootDir": "./src",
     "strict": true,
     "esModuleInterop": true,
