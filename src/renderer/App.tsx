@@ -95,11 +95,11 @@ export default function App() {
       <ThemeProvider>
         <FontScaleProvider>
           <AppProvider>
-            <IndexerStatusProvider>
-              <ErrorBoundary label="app" fallback={error => <AppErrorFallback error={error} />}>
+            <ErrorBoundary label="app" fallback={error => <AppErrorFallback error={error} />}>
+              <IndexerStatusProvider>
                 <AppContent />
-              </ErrorBoundary>
-            </IndexerStatusProvider>
+              </IndexerStatusProvider>
+            </ErrorBoundary>
           </AppProvider>
         </FontScaleProvider>
       </ThemeProvider>

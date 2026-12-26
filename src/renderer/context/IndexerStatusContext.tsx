@@ -12,7 +12,7 @@ interface IndexerStatusContextValue {
 const IndexerStatusContext = createContext<IndexerStatusContextValue | null>(null)
 
 /**
- * 放在 App 最外層而不是側欄裡：切到儀表板或儲存管理時側欄會卸載，main process 只在索引時才送狀態，
+ * 包在整個畫面外面（App.tsx）而不是側欄裡：切到儀表板或儲存管理時側欄會卸載，main process 只在索引時才送狀態，
  * 狀態跟著側欄丟掉的話，要等下一輪索引才會回來。
  */
 export function IndexerStatusProvider({ children }: { children: ReactNode }) {

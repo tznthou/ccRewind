@@ -15,7 +15,7 @@ let listeners: Set<(status: IndexerStatus) => void>
 let api: { getProjects: ReturnType<typeof vi.fn>; getSessions: ReturnType<typeof vi.fn> }
 let root: ReturnType<typeof createHookRoot>
 /** 側欄最後一次畫出來的內容 */
-interface Seen { status: IndexerStatus | null; projects: string[]; sessions: string[]; loading: boolean[] }
+interface Seen { status: IndexerStatus | null; projects: string[]; sessions: string[]; loading: boolean[]; errors: (string | null)[] }
 let seen: Seen
 /** 資料庫目前的內容：清單有沒有重抓，看它有沒有跟上 */
 let revision: string
@@ -29,6 +29,7 @@ function FakeSidebar({ projectId, onRender }: { projectId: string; onRender: (se
     projects: projects.projects.map(p => p.id),
     sessions: sessions.sessions.map(s => s.id),
     loading: [projects.loading, sessions.loading],
+    errors: [projects.error, sessions.error],
   })
   return null
 }
@@ -59,7 +60,10 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => root.dispose())
+afterEach(async () => {
+  await root.dispose()
+  expect(listeners.size).toBe(0)
+})
 
 describe('indexer status across page switches', () => {
   it('is still there when the sidebar comes back, and the lists are fetched once, not twice', async () => {
@@ -118,5 +122,28 @@ describe('lists after an index run', () => {
 
     expect(fetches()).toEqual(before.map(n => n + 1))
     expect(seen).toMatchObject({ projects: ['project v2'], sessions: ['p v2'], loading: [false, false] })
+  })
+  it('recover from a failed fetch when the next run finishes', async () => {
+    api.getProjects.mockRejectedValueOnce(new Error('busy'))
+    api.getSessions.mockRejectedValueOnce(new Error('busy'))
+    await show('sidebar')
+    expect(seen.errors).toEqual(['busy', 'busy'])
+
+    await emit('done')
+
+    expect(seen).toMatchObject({ projects: ['project v1'], sessions: ['p v1'], loading: [false, false], errors: [null, null] })
+  })
+
+  it('ignore an older answer that arrives after a newer one', async () => {
+    const late: (() => void)[] = []
+    api.getProjects.mockImplementationOnce(() => new Promise(resolve => late.push(() => resolve([{ id: 'project old' }]))))
+    api.getSessions.mockImplementationOnce(() => new Promise(resolve => late.push(() => resolve([{ id: 'p old', startedAt: null }]))))
+    await show('sidebar')
+    expect(seen.loading).toEqual([true, true])
+    await emit('done')
+    await act(async () => { for (const answer of late) answer() })
+
+    expect(late).toHaveLength(2)
+    expect(seen).toMatchObject({ projects: ['project v1'], sessions: ['p v1'], loading: [false, false] })
   })
 })
