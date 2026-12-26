@@ -6,6 +6,21 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，版本號遵循 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
+## [1.31.1] - 2026-12-26
+
+### Changed
+
+- **刪除資料時，任務紀錄會跟對話一起刪除**（[#197](https://github.com/tznthou/ccRewind/pull/197)）：在儲存管理選「刪除資料」時，以前只刪對話，任務紀錄會留在資料庫裡，app 裡看不到也刪不掉
+  - 刪除後，只有對話的 JSONL 與任務檔都還在磁碟上的，才能靠移除規則並重新索引補回來
+  - 已知限制：用舊版刪除對話時留下的任務紀錄，這一版不會清掉
+
+### Fixed
+
+- **從儀表板或儲存管理切回來，側欄的同步資訊不再消失**（[#203](https://github.com/tznthou/ccRewind/pull/203)）：「立即同步」按鈕、上次同步時間與「未索引」數會留著，以前要等下一輪索引完成才會再出現
+  - 索引進行中切回來或點選專案時，清單馬上載入；以前可能要等索引結束才出現
+- **讀不到的任務資料夾會算進「未索引」**（[#200](https://github.com/tznthou/ccRewind/pull/200)）：以前只寫在開發者主控台，側欄看不出來。整個 `~/.claude/tasks` 都進不去時，一輪只算一項；不存在的資料夾不算
+- **搜尋還沒跑完時按「載入更多」，舊搜尋的結果不會再混進新結果**（[#199](https://github.com/tznthou/ccRewind/pull/199)）
+
 ## [1.31.0] - 2026-12-26
 
 ### Changed

@@ -7,6 +7,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.31.1] - 2026-12-26
+
+### Changed
+
+- **Deleting data now deletes the tasks together with the conversations** ([#197](https://github.com/tznthou/ccRewind/pull/197)): "Delete data" in Storage used to delete only the conversations. Their tasks stayed in the database, where nothing in the app could show or delete them
+  - After a deletion, removing the rule and re-indexing only brings back what still has both the conversation's JSONL and the task files on disk
+  - Known limit: tasks left behind by deletions in older versions are not cleaned up by this version
+
+### Fixed
+
+- **The sync row in the sidebar no longer disappears after visiting the dashboard or Storage** ([#203](https://github.com/tznthou/ccRewind/pull/203)): the "Sync now" button, the last sync time and the "not indexed" count stay; before, they came back only when the next index run finished
+  - When you come back or choose a project while indexing is running, the lists load at once; before, they could stay empty until indexing ended
+- **Task folders that cannot be read now add to "not indexed"** ([#200](https://github.com/tznthou/ccRewind/pull/200)): before, this was only written to the developer console and the sidebar did not show it. If the whole `~/.claude/tasks` folder cannot be entered, it counts once per run; a folder that does not exist is not counted
+- **Pressing "Load more" while a new search is still running no longer mixes results of the old search into the new ones** ([#199](https://github.com/tznthou/ccRewind/pull/199))
+
 ## [1.31.0] - 2026-12-26
 
 ### Changed
