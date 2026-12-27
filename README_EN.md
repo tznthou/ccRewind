@@ -261,7 +261,7 @@ graph TB
 | better-sqlite3 13 | SQLite binding | With FTS5 full-text search |
 | electron-vite 5 | Build tool | Triple build: main + preload + renderer |
 | recharts 3 | Chart library | Area, pie, donut charts (Context Budget + Dashboard) |
-| Vitest 4 | Test framework | 1433 tests, run through Electron |
+| Vitest 4 | Test framework | 1442 tests, run through Electron |
 
 ---
 
@@ -366,7 +366,7 @@ ccRewind/
 │   │   └── context/           # AppContext + IndexerStatusContext + ThemeContext + FontScaleContext (locale / theme / font scale all persisted to localStorage)
 │   └── shared/
 │       └── types.ts           # Shared types between main and renderer
-├── tests/                     # Vitest tests (1433)
+├── tests/                     # Vitest tests (1442)
 ├── docs/                      # PRD / SPEC / PLAN
 ├── electron-builder.yml
 └── package.json
