@@ -7,6 +7,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.31.3] - 2026-12-27
+
+### Fixed
+
+- **The confirm dialog for exclusion rules no longer runs off a small window** ([#208](https://github.com/tznthou/ccRewind/pull/208)): before, with a small window, large text and a warning or notice showing, the dialog could be taller than the window, leaving "Cancel" and "Confirm delete" off screen where the mouse could not reach them. Now whatever does not fit scrolls inside the dialog and both buttons stay on screen; when everything fits, the dialog looks the same as before
+  - In the Timeline theme, a long project name without spaces now wraps inside the dialog instead of running out of it (the Blackboard theme already wrapped it)
+- **Confirming after the preview is no longer valid is now explained in the dialog** ([#208](https://github.com/tznthou/ccRewind/pull/208)): before, pressing "Confirm delete" or "Create rule" more than 60 seconds after the preview only showed an error in English on the page behind the dialog, so it looked as if nothing had happened. Now the dialog says, in the language of the interface, that the preview is no longer valid, and the confirm button is disabled; press "Cancel", open the preview again, and you can confirm as usual. As before, a preview that is no longer valid deletes nothing and creates no rule
+
 ## [1.31.2] - 2026-12-27
 
 ### Fixed
