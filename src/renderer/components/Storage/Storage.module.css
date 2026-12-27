@@ -357,16 +357,33 @@
   box-shadow: 0 10px 40px rgba(0, 0, 0, 0.25);
   width: 90%;
   max-width: 520px;
+  /* 不留邊：視窗放得下整個對話框時，畫面要跟沒有上限時一樣 */
+  max-height: 100%;
   padding: var(--space-lg);
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
 }
 
+/* 按鈕以上的全部內容。放不下時只捲這裡，按鈕留在畫面內。
+   負的 margin 配等量 padding：捲動區延伸到對話框的邊，選項的焦點外框才不會被裁掉，內容位置不變 */
+.dialogBody {
+  min-height: 0;
+  overflow-y: auto;
+  margin: calc(var(--space-lg) * -1) calc(var(--space-lg) * -1) calc(var(--space-sm) * -1);
+  padding: var(--space-lg) var(--space-lg) var(--space-sm);
+  scroll-padding: var(--space-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-md);
+}
+
+/* 標題帶著完整的專案名稱，可能是一整串沒有空白的路徑 */
 .dialogTitle {
   font-size: var(--font-size-lg);
   font-weight: 700;
   color: var(--color-text);
+  overflow-wrap: anywhere;
 }
 
 .dialogSummary {
@@ -569,8 +586,7 @@
   box-shadow: inset 0 0 0 2px var(--wood-edge), 0 18px 40px rgba(0, 0, 0, 0.45);
 }
 
-/* 標題帶著完整的專案路徑：用 Chalkduster 難讀、還會在「專案」中間斷行 → 用內文字體，哪裡都能斷 */
+/* 標題帶著完整的專案路徑：用 Chalkduster 難讀、還會在「專案」中間斷行 → 用內文字體 */
 :global([data-theme="board"]) .dialogTitle {
   color: var(--chalk-yellow);
-  overflow-wrap: anywhere;
 }

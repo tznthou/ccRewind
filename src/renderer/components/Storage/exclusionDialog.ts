@@ -1,3 +1,4 @@
+import { PREVIEW_EXPIRED_MESSAGE } from '../../../shared/applyToken'
 import type { ApplyExclusionResult, ExclusionMode, ExclusionPreview, ExclusionPreviewResult, ExclusionRule } from '../../../shared/types'
 
 /** 對話框預設選「保留資料」：刪除不可逆，什麼都不動直接確認的結果必須是資料還在 */
@@ -12,11 +13,23 @@ export interface PendingExclusion {
   title: string
   /** 按下刪除後發現有預覽時沒有的對話，什麼都沒刪，preview 是換過的新數字 */
   updated?: boolean
+  /** 按下確認時預覽已經失效，什麼都沒做；只能關掉、重新開啟預覽 */
+  expired?: boolean
 }
 
 /** 套用之後對話框該是什麼樣子：做完就關掉（null）；沒刪成就留著、換成新的預覽，等使用者再確認一次 */
 export function pendingAfterApply(pending: PendingExclusion, result: ApplyExclusionResult): PendingExclusion | null {
   return 'updatedPreview' in result ? { ...pending, preview: result.updatedPreview, updated: true } : null
+}
+
+/** 套用失敗是不是因為預覽失效（超過 60 秒，或已經被另一份預覽取代） */
+export function isPreviewExpired(err: unknown): boolean {
+  return err instanceof Error && err.message.endsWith(PREVIEW_EXPIRED_MESSAGE)
+}
+
+/** 預覽失效之後的對話框：不帶 updated，那句提示會叫人再按一次確認 */
+export function pendingAfterExpiry({ preview, title }: PendingExclusion): PendingExclusion {
+  return { preview, title, expired: true }
 }
 
 export interface ExclusionDialogView {

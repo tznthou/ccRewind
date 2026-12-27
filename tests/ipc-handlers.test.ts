@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { PREVIEW_EXPIRED_MESSAGE } from '../src/shared/applyToken'
 import type { IpcMainInvokeEvent } from 'electron'
 
 // Mock electron — 必須在 import ipc-handlers 之前
@@ -382,6 +383,23 @@ describe('IPC Handlers', () => {
       const applyHandler = getHandler('storage:apply')
       await applyHandler(event, applyToken, 'delete')
       expect(() => applyHandler(event, applyToken, 'delete')).toThrow(/expired or invalid/)
+    })
+
+    // renderer 靠整句訊息認出「預覽失效」（exclusionDialog.ts 的 isPreviewExpired），所以比對整句
+    it.each(['delete', 'rule-only'])('an expired preview changes nothing and says so in the words the renderer looks for (%s)', (mode) => {
+      seedData(db)
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const { applyToken } = getHandler('storage:preview')(event, { projectId: 'proj-1', dateFrom: null, dateTo: null })
+        vi.setSystemTime(Date.now() + 60_001)
+        let message = ''
+        try { getHandler('storage:apply')(event, applyToken, mode) } catch (err) { message = (err as Error).message }
+        expect(message).toBe(PREVIEW_EXPIRED_MESSAGE)
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(db.getMessages('sess-1')).toHaveLength(2)
+      expect(db.getExclusionRules()).toEqual([])
     })
 
     it('new preview invalidates the previous token', () => {

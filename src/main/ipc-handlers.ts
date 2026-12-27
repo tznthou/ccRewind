@@ -2,6 +2,7 @@ import { ipcMain, BrowserWindow } from 'electron'
 import { randomUUID } from 'node:crypto'
 import type { Database } from './database'
 import type { ExclusionMode, ExclusionPreviewResult, ExclusionRuleInput, IndexerStatus, SearchOptions } from '../shared/types'
+import { PREVIEW_EXPIRED_MESSAGE } from '../shared/applyToken'
 import { isCalendarDate } from '../shared/localDate'
 import { exportSessionAsMarkdown } from './exporter'
 import type { DatabaseWriter } from './indexerClient'
@@ -208,7 +209,7 @@ export function registerIpcHandlers(db: Database, writer: DatabaseWriter): void 
     }
     if (!applyToken || applyToken.id !== token || applyToken.expiresAt < Date.now()) {
       applyToken = null
-      throw new Error('Apply token expired or invalid. Please preview again.')
+      throw new Error(PREVIEW_EXPIRED_MESSAGE)
     }
     // 在消耗 token 之前驗：模式錯是呼叫端的 bug，不必逼使用者重新預覽
     const exclusionMode = parseExclusionMode(mode)

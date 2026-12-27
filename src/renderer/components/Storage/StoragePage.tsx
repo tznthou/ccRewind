@@ -7,7 +7,7 @@ import DateRangeExclusionForm from './DateRangeExclusionForm'
 import ExclusionRulesList from './ExclusionRulesList'
 import ConfirmExclusionDialog from './ConfirmExclusionDialog'
 import DatabaseMaintenanceCard from './DatabaseMaintenanceCard'
-import { pendingAfterApply, type PendingExclusion } from './exclusionDialog'
+import { isPreviewExpired, pendingAfterApply, pendingAfterExpiry, type PendingExclusion } from './exclusionDialog'
 import styles from './Storage.module.css'
 
 export default function StoragePage() {
@@ -58,7 +58,9 @@ export default function StoragePage() {
       // 總數讀完才換上新的預覽：對話框的比例是拿新的數字除以總數
       if (next) setPending(next)
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('common.errorApply'))
+      // 預覽失效要在對話框裡講：頁面上的錯誤被對話框蓋住，看起來像按了沒反應
+      if (isPreviewExpired(err)) setPending(pendingAfterExpiry(snapshot))
+      else setError(err instanceof Error ? err.message : t('common.errorApply'))
     } finally {
       setIsApplying(false)
     }
@@ -139,6 +141,7 @@ export default function StoragePage() {
           title={pending.title}
           preview={pending.preview}
           updated={pending.updated}
+          expired={pending.expired}
           totalSessions={overview.stats.sessionCount}
           isApplying={isApplying}
           onConfirm={confirmApply}
