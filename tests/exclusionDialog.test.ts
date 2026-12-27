@@ -2,9 +2,12 @@ import { describe, it, expect } from 'vitest'
 import {
   DEFAULT_EXCLUSION_MODE,
   exclusionDialogView,
+  isPreviewExpired,
   pendingAfterApply,
+  pendingAfterExpiry,
   removalNeedsConfirm,
 } from '../src/renderer/components/Storage/exclusionDialog'
+import { PREVIEW_EXPIRED_MESSAGE } from '../src/shared/applyToken'
 import type { ExclusionPreview, ExclusionRule } from '../src/shared/types'
 
 function preview(sessionCount: number): ExclusionPreview {
@@ -71,6 +74,23 @@ describe('after confirming', () => {
     // 勾選綁在這個物件上（ConfirmExclusionDialog）：換新數字一定要是新的物件
     expect(second.preview).not.toBe(pending.preview)
     expect(pendingAfterApply(second, { updatedPreview: { ...preview(4), applyToken: 'third' } })!.preview.sessionCount).toBe(4)
+  })
+})
+
+describe('confirming with an expired preview', () => {
+  it('is recognised by the message Electron passes on, and nothing else is', () => {
+    const overIpc = (message: string) => new Error(`Error invoking remote method 'storage:apply': Error: ${message}`)
+    expect(isPreviewExpired(overIpc(PREVIEW_EXPIRED_MESSAGE))).toBe(true)
+    for (const other of ['Invalid apply token', 'Invalid exclusion mode', 'database is locked', 'The token expired', '']) {
+      expect(isPreviewExpired(overIpc(other)), other).toBe(false)
+    }
+    expect(isPreviewExpired(PREVIEW_EXPIRED_MESSAGE)).toBe(false)
+    expect(isPreviewExpired(undefined)).toBe(false)
+  })
+
+  it('keeps the numbers but drops the "numbers changed" notice, which asks to confirm once more', () => {
+    const pending = { title: 'Exclude project: a', preview: { ...preview(3), applyToken: 'second' }, updated: true }
+    expect(pendingAfterExpiry(pending)).toEqual({ title: pending.title, preview: pending.preview, expired: true })
   })
 })
 
