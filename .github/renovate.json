@@ -6,20 +6,21 @@
   ],
   "timezone": "Asia/Taipei",
   "schedule": [
-    "before 10am on monday"
+    "on monday"
   ],
   "minimumReleaseAge": "3 days",
   "prHourlyLimit": 1,
   "prConcurrentLimit": 3,
-  "rangeStrategy": "bump",
+  "rangeStrategy": "replace",
   "platformAutomerge": true,
   "major": {
     "dependencyDashboardApproval": true
   },
   "lockFileMaintenance": {
+    "description": "範圍內 (^) 的新版只走這裡: rangeStrategy 是 replace, 不再另外開 PR 調高 package.json 的版號, 所以下面各組的 automerge: false 管不到它們 (含 TypeScript 生態與 vitest 家族), CI 過了就自動合併。想自己看過的套件在 package.json 釘精確版本, 跟 Electron/native stack 一樣。排在週日: 其他組都在週一, 而 Renovate 大約 4 小時才跑一輪、prHourlyLimit 1 等於一輪只開一支, 同優先度時這組又排最後, 同一天就會被擠掉 (2026-11-09 起連續 8 個週一沒開出來)",
     "enabled": true,
     "schedule": [
-      "before 6am on monday"
+      "on sunday"
     ],
     "automerge": true,
     "minimumReleaseAge": null
