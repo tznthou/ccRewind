@@ -90,7 +90,19 @@ describe('a failed index run in the sidebar', () => {
 })
 
 describe('the sync button', () => {
-  it('can be pressed again after the run it started failed, without announcing that it finished', async () => {
+  it('is disabled until the run it started ends', async () => {
+    await emit({ failed: true })
+    let finish = () => {}
+    reindex.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+
+    await act(async () => { void (button()!.props.onClick as () => Promise<void>)() })
+    expect(button()?.props.disabled).toBe(true)
+
+    await act(async () => { finish() })
+    expect(button()?.props.disabled).toBe(false)
+  })
+
+  it('announces how the run it started ended, and can be pressed again after a failure', async () => {
     await emit({ failed: true })
     reindex.mockRejectedValueOnce(new Error('disk is full'))
 
@@ -98,8 +110,9 @@ describe('the sync button', () => {
 
     expect(reindex).toHaveBeenCalledTimes(1)
     expect(button()?.props.disabled).toBe(false)
-    expect(dispatch).not.toHaveBeenCalled()
+    expect(dispatch.mock.calls).toEqual([[{ type: 'ANNOUNCE', message: t('a11y.announcement.syncFailed') }]])
 
+    dispatch.mockReset()
     await pressSync()
 
     expect(dispatch.mock.calls).toEqual([[{ type: 'ANNOUNCE', message: t('a11y.announcement.syncComplete') }]])

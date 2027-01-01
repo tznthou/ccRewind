@@ -83,7 +83,9 @@ export default function IndexerStatus() {
       await triggerSync()
       dispatch({ type: 'ANNOUNCE', message: t('a11y.announcement.syncComplete') })
     } catch {
-      // 失敗由 main 送來的 status.failed 顯示，原因記在 main 的 log
+      // 畫面由 main 送來的 status.failed 顯示，原因記在 main 的 log。這裡用常駐的 LiveRegion 再說一次：
+      // 下面的 role="status" 是跟文字一起出現的，不是每個螢幕報讀器都會唸
+      dispatch({ type: 'ANNOUNCE', message: t('a11y.announcement.syncFailed') })
     } finally {
       setSyncing(false)
     }

@@ -381,6 +381,7 @@ const zhTW = {
   'a11y.announcement.searchEmpty': '找不到「{query}」的結果',
   'a11y.announcement.searchError': '搜尋「{query}」時發生錯誤，請重試',
   'a11y.announcement.syncComplete': '同步完成',
+  'a11y.announcement.syncFailed': '同步失敗',
   'a11y.announcement.sessionIdCopied': 'Session ID 已複製',
 } as const
 
@@ -769,6 +770,7 @@ const en = {
   'a11y.announcement.searchEmpty': 'No results found for "{query}"',
   'a11y.announcement.searchError': 'Search error for "{query}", please retry',
   'a11y.announcement.syncComplete': 'Sync complete',
+  'a11y.announcement.syncFailed': 'Sync failed',
   'a11y.announcement.sessionIdCopied': 'Session ID copied',
 } satisfies MessageCatalog
 
