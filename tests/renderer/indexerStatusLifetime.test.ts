@@ -37,8 +37,8 @@ function FakeSidebar({ projectId, onRender }: { projectId: string; onRender: (se
 const sidebar = () => createElement(FakeSidebar, { projectId: 'p', onRender: (now) => { seen = now } })
 const show = (page: 'sidebar' | 'other') => root.render(createElement(IndexerStatusProvider, null, page === 'sidebar' ? sidebar() : null))
 
-const emit = (phase: Phase, skipped = 0) => act(async () => {
-  const status: IndexerStatus = { phase, progress: 0, total: 4, current: 2, skipped, lastIndexedAt: phase === 'done' ? LAST : null }
+const emit = (phase: Phase, skipped = 0, failed?: boolean) => act(async () => {
+  const status: IndexerStatus = { phase, progress: 0, total: 4, current: 2, skipped, lastIndexedAt: phase === 'done' ? LAST : null, failed }
   for (const listener of listeners) listener(status)
 })
 
@@ -123,6 +123,16 @@ describe('lists after an index run', () => {
     expect(fetches()).toEqual(before.map(n => n + 1))
     expect(seen).toMatchObject({ projects: ['project v2'], sessions: ['p v2'], loading: [false, false] })
   })
+
+  it('are fetched again after a run that failed: what it wrote before stopping is in the database', async () => {
+    await show('sidebar')
+    revision = 'v2'
+    await emit('indexing')
+    await emit('done', 0, true)
+
+    expect(seen).toMatchObject({ projects: ['project v2'], sessions: ['p v2'] })
+  })
+
   it('recover from a failed fetch when the next run finishes', async () => {
     api.getProjects.mockRejectedValueOnce(new Error('busy'))
     api.getSessions.mockRejectedValueOnce(new Error('busy'))

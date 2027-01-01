@@ -10,6 +10,8 @@ const zhTW = {
   'sidebar.indexer.syncNow': '立即同步',
   'sidebar.indexer.skipped': '{count} 項未索引',
   'sidebar.indexer.skipped.hint': '讀不到或解析失敗的 session、subagent 或 task 檔案與資料夾已跳過，這次沒有更新到資料庫。詳情見開發者主控台記錄。',
+  'sidebar.indexer.failed': '同步失敗，清單可能不是最新的',
+  'sidebar.indexer.failed.hint': '這次沒有索引完成。切回這個視窗時會自動再試，也可以按「立即同步」。',
   'sidebar.indexer.lastIndexed.justNow': '剛剛同步',
   'sidebar.indexer.lastIndexed.secondsAgo': '{count} 秒前',
   'sidebar.indexer.lastIndexed.minutesAgo': '{count} 分鐘前',
@@ -379,6 +381,7 @@ const zhTW = {
   'a11y.announcement.searchEmpty': '找不到「{query}」的結果',
   'a11y.announcement.searchError': '搜尋「{query}」時發生錯誤，請重試',
   'a11y.announcement.syncComplete': '同步完成',
+  'a11y.announcement.syncFailed': '同步失敗',
   'a11y.announcement.sessionIdCopied': 'Session ID 已複製',
 } as const
 
@@ -396,6 +399,8 @@ const en = {
   'sidebar.indexer.syncNow': 'Sync now',
   'sidebar.indexer.skipped': '{count} not indexed',
   'sidebar.indexer.skipped.hint': 'Session, subagent or task files and folders that could not be read or parsed were skipped, so this run did not update them in the database. See the developer console log for details.',
+  'sidebar.indexer.failed': 'Sync failed. The lists may be out of date',
+  'sidebar.indexer.failed.hint': 'This run did not finish. It is tried again when you switch back to this window, or press "Sync now".',
   'sidebar.indexer.lastIndexed.justNow': 'Just now',
   'sidebar.indexer.lastIndexed.secondsAgo': '{count}s ago',
   'sidebar.indexer.lastIndexed.minutesAgo': '{count}m ago',
@@ -765,6 +770,7 @@ const en = {
   'a11y.announcement.searchEmpty': 'No results found for "{query}"',
   'a11y.announcement.searchError': 'Search error for "{query}", please retry',
   'a11y.announcement.syncComplete': 'Sync complete',
+  'a11y.announcement.syncFailed': 'Sync failed',
   'a11y.announcement.sessionIdCopied': 'Session ID copied',
 } satisfies MessageCatalog
 
