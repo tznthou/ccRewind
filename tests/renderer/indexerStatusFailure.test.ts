@@ -71,11 +71,11 @@ describe('a failed index run in the sidebar', () => {
     expect(button()?.props.disabled).toBe(false)
   })
 
-  it('keeps the time of the last successful run and leaves out the count of an unfinished run', async () => {
+  it('keeps the time of the last successful run, and the count of what was skipped before it stopped', async () => {
     await emit({ failed: true, skipped: 3, lastIndexedAt: new Date().toISOString() })
 
     expect(text(screen)).toContain(t('sidebar.indexer.lastIndexed.justNow'))
-    expect(announcedByScreenReader()).toEqual([t('sidebar.indexer.failed')])
+    expect(announcedByScreenReader()).toEqual([t('sidebar.indexer.failed'), t('sidebar.indexer.skipped', { count: 3 })])
   })
 
   it('goes away while the next run is in progress and stays away when it succeeds', async () => {

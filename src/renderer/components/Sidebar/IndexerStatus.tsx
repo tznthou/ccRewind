@@ -117,7 +117,7 @@ export default function IndexerStatus() {
           {t('sidebar.indexer.failed')}
         </span>
       )}
-      {!status.failed && status.skipped > 0 && (
+      {status.skipped > 0 && (
         <span
           className={styles.indexerWarning}
           role="status"
