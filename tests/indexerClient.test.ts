@@ -207,7 +207,7 @@ describe('indexing through the worker', () => {
 
     await writeFile(wrapped.marker, '')
     const failedFirst = await round()
-    expect(failedFirst.filter(s => s.phase === 'done')).toEqual([expect.objectContaining({ lastIndexedAt: null })])
+    expect(failedFirst.filter(s => s.phase === 'done')).toEqual([expect.objectContaining({ lastIndexedAt: null, failed: true })])
     expect(failedFirst.at(-1)!.phase).toBe('done')
 
     await rm(wrapped.marker)
@@ -215,12 +215,13 @@ describe('indexing through the worker', () => {
     const time = succeeded.at(-1)!.lastIndexedAt
     expect(time).not.toBeNull()
     expect(succeeded.filter(s => s.phase === 'done')).toHaveLength(1)
+    expect(succeeded.some(s => s.failed)).toBe(false)
 
     await writeManySessions('-proj', 20)
     await writeFile(wrapped.marker, '')
     await new Promise(resolve => setTimeout(resolve, 5)) // 時間往前走，誤更新才看得出來
     const failedAgain = await round()
-    expect(failedAgain.filter(s => s.phase === 'done')).toEqual([expect.objectContaining({ lastIndexedAt: time })])
+    expect(failedAgain.filter(s => s.phase === 'done')).toEqual([expect.objectContaining({ lastIndexedAt: time, failed: true })])
     expect(failedAgain.at(-1)!.phase).toBe('done')
   })
 
@@ -550,7 +551,9 @@ describe('when the worker dies', () => {
 
   it('rejects when the worker cannot open the database, instead of creating an empty one', async () => {
     const missing = path.join(tmpDir, 'missing.db')
-    await expect(createClient({ dbPath: missing }).triggerIndexer()).rejects.toThrow(/unable to open database/)
+    const statuses: IndexerStatus[] = []
+    await expect(createClient({ dbPath: missing }).triggerIndexer(s => statuses.push(s))).rejects.toThrow(/unable to open database/)
+    expect(statuses).toEqual([expect.objectContaining({ phase: 'done', lastIndexedAt: null, failed: true })])
     expect(existsSync(missing)).toBe(false)
   })
 })

@@ -74,14 +74,16 @@ export default function IndexerStatus() {
     )
   }
 
-  // 完成且有 lastIndexedAt：顯示「Xs ago」+ Sync now button
-  if (status.lastIndexedAt == null) return null
+  // 結束：顯示「Xs ago」（成功過才有）+ Sync now button
+  if (status.lastIndexedAt == null && !status.failed) return null
 
   const handleSync = async () => {
     setSyncing(true)
     try {
       await triggerSync()
       dispatch({ type: 'ANNOUNCE', message: t('a11y.announcement.syncComplete') })
+    } catch {
+      // 失敗由 main 送來的 status.failed 顯示，原因記在 main 的 log
     } finally {
       setSyncing(false)
     }
@@ -91,7 +93,7 @@ export default function IndexerStatus() {
     <div className={styles.indexerStatus}>
       <div className={styles.syncRow}>
         <span className={styles.indexerLabel}>
-          {formatLastIndexed(status.lastIndexedAt, now, t)}
+          {status.lastIndexedAt != null && formatLastIndexed(status.lastIndexedAt, now, t)}
         </span>
         <button
           type="button"
@@ -103,10 +105,19 @@ export default function IndexerStatus() {
         </button>
       </div>
       {/* role="status" 讓它出現時自動被朗讀——不走 handleSync 手動 announce，
-          因為 skipped 是靠 IPC push 回來的，await reindex() 當下閉包裡的 status 還是舊值。 */}
-      {status.skipped > 0 && (
+          因為 failed 與 skipped 是靠 IPC push 回來的，await reindex() 當下閉包裡的 status 還是舊值。 */}
+      {status.failed && (
         <span
-          className={styles.indexerSkipped}
+          className={styles.indexerWarning}
+          role="status"
+          title={t('sidebar.indexer.failed.hint')}
+        >
+          {t('sidebar.indexer.failed')}
+        </span>
+      )}
+      {!status.failed && status.skipped > 0 && (
+        <span
+          className={styles.indexerWarning}
           role="status"
           title={t('sidebar.indexer.skipped.hint')}
         >

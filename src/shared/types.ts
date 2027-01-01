@@ -517,6 +517,9 @@ export interface IndexerProgress {
  *  Renderer 用 Date.parse() 取 epoch ms 與 Date.now() 計算 ago。 */
 export interface IndexerStatus extends IndexerProgress {
   lastIndexedAt: string | null
+  /** 這輪沒有跑完。只在 phase='done' 時帶，那時 lastIndexedAt 是上次成功的時間（沒成功過是 null），
+   *  skipped 只算到中斷為止 */
+  failed?: boolean
 }
 
 // ── Scanner 中間型別 ──

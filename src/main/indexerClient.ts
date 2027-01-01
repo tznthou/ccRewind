@@ -75,7 +75,7 @@ export class IndexerClient implements DatabaseWriter {
   /**
    * 觸發索引（in-flight 合併）：focus auto-trigger 與手動 sync now 共用此入口，已在跑就 return 同一 Promise。
    * 完成時把 IndexerProgress 補成 IndexerStatus（done 時帶 lastIndexedAt）後給 caller。
-   * 失敗時（結束 app 除外）補一個 done、帶上次成功的時間：畫面看到 done 才會離開進度列、重新讀清單。
+   * 失敗時（結束 app 除外）補一個 done、帶 failed 與上次成功的時間：畫面看到 done 才會離開進度列、重新讀清單。
    */
   triggerIndexer(onStatus?: (status: IndexerStatus) => void): Promise<void> {
     if (this.inFlight) return this.inFlight
@@ -100,7 +100,7 @@ export class IndexerClient implements DatabaseWriter {
       } catch (err) {
         if (!this.stopped && last.phase !== 'done') {
           try {
-            onStatus?.({ ...last, phase: 'done', lastIndexedAt: this.lastIndexedAt })
+            onStatus?.({ ...last, phase: 'done', lastIndexedAt: this.lastIndexedAt, failed: true })
           } catch { /* 要回報的是這輪失敗的原因，不是這個 */ }
         }
         throw err
